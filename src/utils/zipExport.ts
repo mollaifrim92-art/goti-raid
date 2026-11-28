@@ -1,0 +1,312 @@
+import JSZip from 'jszip';
+import { firebaseConfig } from '../firebase';
+import { Driver, FaresZonesConfig, Ride, User } from '../types';
+import { isHashedPassword } from './authUtils';
+
+// Bundle project source & configuration files cleanly using Vite raw glob loaders
+const SOURCE_FILE_LOADERS = import.meta.glob(
+  [
+    '/index.html',
+    '/package.json',
+    '/tsconfig.json',
+    '/vite.config.ts',
+    '/metadata.json',
+    '/firebase-blueprint.json',
+    '/firestore.rules',
+    '/src/**/*.ts',
+    '/src/**/*.tsx',
+    '/src/**/*.css',
+    '!/src/utils/zipExport.ts',
+  ],
+  { query: '?raw', import: 'default' }
+) as Record<string, () => Promise<string>>;
+
+function escapeCsvCell(value: string | number | boolean | undefined | null): string {
+  const str = value === undefined || value === null ? '' : String(value);
+  if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function buildCsvString(
+  headers: string[],
+  rows: Array<Array<string | number | boolean | undefined | null>>
+): string {
+  const lines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+  ];
+  return `\uFEFF${lines.join('\r\n')}`;
+}
+
+export interface BundleZipInput {
+  users: User[];
+  drivers: Driver[];
+  rides: Ride[];
+  faresZones: FaresZonesConfig;
+  onProgress?: (percent: number, stage: string) => void;
+}
+
+export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Promise<{
+  fileCount: number;
+  filename: string;
+}> {
+  const { users, drivers, rides, faresZones, onProgress } = input;
+  const zip = new JSZip();
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const filename = `goti-ride-all-files-${dateStamp}.zip`;
+
+  let fileCount = 0;
+  onProgress?.(10, 'অ্যাপ্লিকেশন সোর্স ফাইল সংগ্রহ করা হচ্ছে...');
+
+  // 1. Project Source Files
+  const sourceEntries = Object.entries(SOURCE_FILE_LOADERS);
+  for (let i = 0; i < sourceEntries.length; i++) {
+    const [rawPath, loader] = sourceEntries[i];
+    try {
+      const content = await loader();
+      const zipPath = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
+      zip.file(`source/${zipPath}`, content);
+      fileCount++;
+    } catch {
+      // Skip any unreadable loader cleanly
+    }
+    if (sourceEntries.length > 0) {
+      const pct = 10 + Math.round(((i + 1) / sourceEntries.length) * 35);
+      onProgress?.(pct, `সোর্স ফাইল যোগ হচ্ছে (${i + 1}/${sourceEntries.length})...`);
+    }
+  }
+
+  // 2. Public PWA Assets & Manifest
+  onProgress?.(50, 'PWA ও আইকন অ্যাসেট সংগ্রহ করা হচ্ছে...');
+  const publicAssets = [
+    '/manifest.json',
+    '/icon.svg',
+    '/pwa-192x192.png',
+    '/pwa-512x512.png',
+    '/pwa-maskable-512x512.png',
+    '/apple-touch-icon.png',
+  ];
+
+  for (const assetUrl of publicAssets) {
+    try {
+      const res = await fetch(assetUrl);
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        zip.file(`public-assets/${assetUrl.replace(/^\//, '')}`, buf);
+        fileCount++;
+      }
+    } catch {
+      // Skip if asset is unavailable in current preview mode
+    }
+  }
+
+  // 3. Live Database Snapshots (JSON + CSV)
+  onProgress?.(65, 'ডাটাবেস স্ন্যাপশট ও রিপোর্ট তৈরি হচ্ছে...');
+  const safeUsers = users.map((u) => ({
+    ...u,
+    password: isHashedPassword(u.password) ? '[PROTECTED_HASH]' : u.password,
+  }));
+  const safeDrivers = drivers.map((d) => ({
+    ...d,
+    password: isHashedPassword(d.password) ? '[PROTECTED_HASH]' : d.password,
+  }));
+
+  const completedRides = rides.filter((r) => r.status === 'completed');
+  const totalRevenue = completedRides.reduce((sum, r) => sum + r.fare, 0);
+
+  zip.file(
+    `data-snapshots/full-backup-${dateStamp}.json`,
+    JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        appName: 'গতি রাইড (Goti Ride)',
+        summary: {
+          totalPassengers: users.length,
+          totalDrivers: drivers.length,
+          activeRides: rides.filter((r) =>
+            ['searching', 'accepted', 'arrived', 'on_trip'].includes(r.status)
+          ).length,
+          completedRides: completedRides.length,
+          totalRevenue,
+        },
+        users: safeUsers,
+        drivers: safeDrivers,
+        faresZones,
+        rides,
+      },
+      null,
+      2
+    )
+  );
+  fileCount++;
+
+  zip.file(`data-snapshots/passengers-${dateStamp}.json`, JSON.stringify(safeUsers, null, 2));
+  zip.file(`data-snapshots/drivers-${dateStamp}.json`, JSON.stringify(safeDrivers, null, 2));
+  zip.file(`data-snapshots/rides-${dateStamp}.json`, JSON.stringify(rides, null, 2));
+  zip.file(`data-snapshots/fares-zones-${dateStamp}.json`, JSON.stringify(faresZones, null, 2));
+  fileCount += 4;
+
+  zip.file(
+    `data-snapshots/passengers-${dateStamp}.csv`,
+    buildCsvString(
+      ['ID', 'Name', 'Phone', 'PasswordStatus', 'Status', 'CreatedAt'],
+      users.map((u) => [
+        u.id,
+        u.name,
+        u.phone,
+        isHashedPassword(u.password) ? 'Protected' : u.password,
+        u.status,
+        new Date(u.createdAt).toISOString(),
+      ])
+    )
+  );
+
+  zip.file(
+    `data-snapshots/drivers-${dateStamp}.csv`,
+    buildCsvString(
+      ['ID', 'Name', 'Phone', 'VehicleType', 'VehicleNumber', 'Status', 'IsOnline', 'CreatedAt'],
+      drivers.map((d) => [
+        d.id,
+        d.name,
+        d.phone,
+        d.vehicleType,
+        d.vehicleNumber,
+        d.status,
+        d.isOnline,
+        new Date(d.createdAt).toISOString(),
+      ])
+    )
+  );
+
+  zip.file(
+    `data-snapshots/rides-${dateStamp}.csv`,
+    buildCsvString(
+      [
+        'RideID',
+        'Zone',
+        'Pickup',
+        'Dropoff',
+        'DistanceKM',
+        'VehicleType',
+        'Emergency',
+        'FareBDT',
+        'PaymentMethod',
+        'TransactionID',
+        'Status',
+        'PassengerName',
+        'PassengerPhone',
+        'DriverName',
+        'DriverPhone',
+        'PassengerRating',
+        'DriverRating',
+        'CreatedAt',
+      ],
+      rides.map((r) => [
+        r.id,
+        r.zone,
+        r.pickup,
+        r.dropoff,
+        r.distanceKm,
+        r.vehicleType,
+        Boolean(r.isEmergency),
+        r.fare,
+        r.paymentMethod,
+        r.transactionId || '',
+        r.status,
+        r.passengerName,
+        r.passengerPhone,
+        r.driverName || '',
+        r.driverPhone || '',
+        r.ratingByPassenger ?? '',
+        r.ratingByDriver ?? '',
+        new Date(r.createdAt).toISOString(),
+      ])
+    )
+  );
+  fileCount += 3;
+
+  // 4. Publish Config & AssetLinks Template
+  zip.file(
+    `publish/publish-config-${dateStamp}.json`,
+    JSON.stringify(
+      {
+        appInfo: {
+          name: 'Goti Ride',
+          banglaName: 'গতি রাইড',
+          version: '1.0.0',
+          themeColor: '#059669',
+          liveUrl: typeof window !== 'undefined' ? window.location.origin : '',
+        },
+        firebase: {
+          projectId: firebaseConfig?.projectId || '',
+          firestoreDatabaseId: firebaseConfig?.firestoreDatabaseId || '',
+          collections: ['users', 'drivers', 'fares_zones', 'rides', 'rides/{rideId}/messages'],
+        },
+      },
+      null,
+      2
+    )
+  );
+  zip.file(
+    'publish/assetlinks.json',
+    JSON.stringify(
+      [
+        {
+          relation: ['delegate_permission/common.handle_all_urls'],
+          target: {
+            namespace: 'android_app',
+            package_name: 'com.gotiride.app',
+            sha256_cert_fingerprints: ['REPLACE_WITH_YOUR_PLAY_STORE_SHA256_FINGERPRINT'],
+          },
+        },
+      ],
+      null,
+      2
+    )
+  );
+  zip.file(
+    'README.txt',
+    [
+      'গতি রাইড (Goti Ride) — সম্পূর্ণ প্রজেক্ট ও ডেটা আর্কাইভ',
+      `Exported At: ${new Date().toISOString()}`,
+      `Total Files Bundled: ${fileCount + 1}`,
+      '',
+      'Folders:',
+      '- source/: React + TypeScript + Tailwind + Firebase source files & rules',
+      '- public-assets/: PWA manifest and app icons',
+      '- data-snapshots/: Live JSON and UTF-8 CSV exports (passengers, drivers, rides, fares & zones)',
+      '- publish/: Deployment configuration and Android TWA assetlinks template',
+      '',
+      'To run locally inside source/:',
+      '  npm install && npm run dev',
+    ].join('\n')
+  );
+  fileCount += 3;
+
+  onProgress?.(75, 'ZIP আর্কাইভ কম্প্রেস করা হচ্ছে...');
+  const blob = await zip.generateAsync(
+    {
+      type: 'blob',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    },
+    (meta) => {
+      const pct = 75 + Math.round((meta.percent / 100) * 24);
+      onProgress?.(Math.min(99, pct), `ZIP তৈরি হচ্ছে (${Math.round(meta.percent)}%)...`);
+    }
+  );
+
+  onProgress?.(100, 'ডাউনলোড শুরু হয়েছে!');
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+
+  return { fileCount, filename };
+}

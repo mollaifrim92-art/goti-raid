@@ -1,0 +1,247 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'mollaifrim92@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidVehicleType(v) {
+      return v in ['ভ্যান', 'ইজিবাইক', 'মটরবাইক', 'প্রাইভেট কার', 'এ্যাম্বুলেন্স'];
+    }
+
+    // Validation Blueprint: Passenger User
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'password', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'password', 'status', 'createdAt', 'updatedAt'])
+        && data.id == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 32
+        && data.password is string && data.password.size() >= 1 && data.password.size() <= 128
+        && data.status in ['active', 'blocked']
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Driver / Rider
+    function isValidDriver(data, driverId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'password', 'vehicleType', 'vehicleNumber', 'status', 'isOnline', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'password', 'vehicleType', 'vehicleNumber', 'status', 'isOnline', 'createdAt', 'updatedAt'])
+        && data.id == driverId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 32
+        && data.password is string && data.password.size() >= 1 && data.password.size() <= 128
+        && isValidVehicleType(data.vehicleType)
+        && data.vehicleNumber is string && data.vehicleNumber.size() >= 2 && data.vehicleNumber.size() <= 64
+        && data.status in ['approved', 'suspended', 'blocked', 'pending']
+        && data.isOnline is bool
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Fares & Zones Config
+    function isValidFaresZones(data, configId) {
+      return data.keys().hasAll(['id', 'zones', 'fares', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'zones', 'fares', 'updatedAt'])
+        && data.id == configId
+        && data.zones is list && data.zones.size() >= 1 && data.zones.size() <= 100
+        && data.zones[0] is map
+        && data.fares is list && data.fares.size() == 5
+        && data.fares[0] is map
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    // Validation Blueprint: Ride
+    function isValidRide(data, rideId) {
+      return data.keys().hasAll([
+          'id', 'passengerId', 'passengerName', 'passengerPhone',
+          'zone', 'pickup', 'dropoff', 'distanceKm',
+          'vehicleType', 'fare', 'paymentMethod', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'passengerId', 'passengerName', 'passengerPhone',
+          'driverId', 'driverName', 'driverPhone', 'driverVehicleNumber',
+          'zone', 'pickup', 'dropoff', 'distanceKm',
+          'vehicleType', 'fare', 'paymentMethod', 'transactionId',
+          'isEmergency',
+          'ratingByPassenger', 'ratingNoteByPassenger',
+          'ratingByDriver', 'ratingNoteByDriver',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id == rideId
+        && isValidId(data.passengerId)
+        && data.passengerName is string && data.passengerName.size() >= 1 && data.passengerName.size() <= 100
+        && data.passengerPhone is string && data.passengerPhone.size() >= 3 && data.passengerPhone.size() <= 32
+        && (!('driverId' in data) || data.driverId == '' || isValidId(data.driverId))
+        && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 100))
+        && (!('driverPhone' in data) || (data.driverPhone is string && data.driverPhone.size() <= 32))
+        && (!('driverVehicleNumber' in data) || (data.driverVehicleNumber is string && data.driverVehicleNumber.size() <= 64))
+        && data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 64
+        && data.pickup is string && data.pickup.size() >= 1 && data.pickup.size() <= 120
+        && data.dropoff is string && data.dropoff.size() >= 1 && data.dropoff.size() <= 120
+        && data.distanceKm is number && data.distanceKm > 0 && data.distanceKm <= 1000
+        && isValidVehicleType(data.vehicleType)
+        && data.fare is number && data.fare >= 0 && data.fare <= 100000
+        && data.paymentMethod in ['Cash', 'bKash', 'Nagad']
+        && (!('transactionId' in data) || (data.transactionId is string && data.transactionId.size() <= 64))
+        && (!('isEmergency' in data) || data.isEmergency is bool)
+        && (!('ratingByPassenger' in data) || (data.ratingByPassenger is number && data.ratingByPassenger >= 1 && data.ratingByPassenger <= 5))
+        && (!('ratingNoteByPassenger' in data) || (data.ratingNoteByPassenger is string && data.ratingNoteByPassenger.size() <= 200))
+        && (!('ratingByDriver' in data) || (data.ratingByDriver is number && data.ratingByDriver >= 1 && data.ratingByDriver <= 5))
+        && (!('ratingNoteByDriver' in data) || (data.ratingNoteByDriver is string && data.ratingNoteByDriver.size() <= 200))
+        && data.status in ['searching', 'accepted', 'arrived', 'on_trip', 'completed', 'cancelled']
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Ride Quick Chat Message
+    function isValidRideMessage(data, rideId, messageId) {
+      return data.keys().hasAll(['id', 'rideId', 'senderRole', 'senderId', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'rideId', 'senderRole', 'senderId', 'senderName', 'text', 'createdAt'])
+        && data.id == messageId
+        && data.rideId == rideId
+        && data.senderRole in ['passenger', 'driver']
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 300
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    // Connection healthcheck document
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+    }
+
+    // Admin registry
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+    }
+
+    // Collection: users (Passengers)
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(userId) && isValidUser(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'password', 'status', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId);
+    }
+
+    // Collection: drivers (Riders)
+    match /drivers/{driverId} {
+      allow get: if isValidId(driverId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(driverId) && isValidDriver(incoming(), driverId);
+      allow update: if isValidId(driverId)
+        && isValidDriver(incoming(), driverId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'password', 'vehicleType', 'vehicleNumber', 'status', 'isOnline', 'updatedAt'])
+        );
+      allow delete: if isValidId(driverId);
+    }
+
+    // Collection: fares_zones
+    match /fares_zones/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if resource.data.updatedAt > 0;
+      allow create: if isValidId(configId) && isValidFaresZones(incoming(), configId);
+      allow update: if isValidId(configId)
+        && isValidFaresZones(incoming(), configId)
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['zones', 'fares', 'updatedAt']);
+    }
+
+    // Collection: rides
+    match /rides/{rideId} {
+      allow get: if isValidId(rideId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(rideId)
+        && isValidRide(incoming(), rideId)
+        && incoming().status == 'searching';
+      allow update: if isValidId(rideId)
+        && isValidRide(incoming(), rideId)
+        && incoming().id == existing().id
+        && incoming().passengerId == existing().passengerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            !(existing().status in ['completed', 'cancelled']) && (
+              // Driver accepts a searching ride
+              (existing().status == 'searching' && incoming().status == 'accepted'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'driverPhone', 'driverVehicleNumber', 'status', 'updatedAt'])) ||
+              // Driver progresses active trip: accepted -> arrived -> on_trip -> completed
+              (existing().status == 'accepted' && incoming().status == 'arrived'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              (existing().status == 'arrived' && incoming().status == 'on_trip'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              (existing().status == 'on_trip' && incoming().status == 'completed'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              // Passenger cancels before trip starts
+              (existing().status in ['searching', 'accepted', 'arrived'] && incoming().status == 'cancelled'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            )
+          ) ||
+          (
+            existing().status == 'completed' && incoming().status == 'completed' && (
+              // One-time post-trip rating by passenger
+              (!('ratingByPassenger' in existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly(['ratingByPassenger', 'ratingNoteByPassenger', 'updatedAt'])) ||
+              // One-time post-trip rating by driver
+              (!('ratingByDriver' in existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly(['ratingByDriver', 'ratingNoteByDriver', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isValidId(rideId) && isAdmin();
+
+      // Subcollection: Quick chat messages during active rides (Master Gate parent check)
+      match /messages/{messageId} {
+        allow get: if isValidId(rideId) && isValidId(messageId);
+        allow list: if resource.data.createdAt > 0 && resource.data.rideId == rideId;
+        allow create: if isValidId(rideId)
+          && isValidId(messageId)
+          && isValidRideMessage(incoming(), rideId, messageId)
+          && exists(/databases/$(database)/documents/rides/$(rideId))
+          && get(/databases/$(database)/documents/rides/$(rideId)).data.status in ['accepted', 'arrived', 'on_trip'];
+        allow delete: if isValidId(rideId) && isValidId(messageId) && isAdmin();
+      }
+    }
+  }
+}
