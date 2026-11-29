@@ -19,9 +19,15 @@ import {
   UserCog,
   XCircle,
 } from 'lucide-react';
-import { calculateFare, calculateZoneDistanceKm } from '../data/seedData';
+import {
+  calculateFare,
+  calculateFareBreakdown,
+  calculateZoneDistanceKm,
+  FarePricingOptions,
+} from '../data/seedData';
 import {
   ConnectionMode,
+  CustomLocation,
   Driver,
   FaresZonesConfig,
   PaymentMethod,
@@ -31,6 +37,8 @@ import {
   User,
   VehicleType,
 } from '../types';
+import { fetchOsrmRoadDistanceKm } from '../utils/geocodingUtils';
+import { getPointLatLng, haversineDistanceKm, LatLngTuple } from '../utils/narailGeo';
 import { AccountSettingsView } from './AccountSettingsView';
 import { AuthScreen } from './AuthScreen';
 import { InteractiveRouteMap } from './InteractiveRouteMap';
@@ -39,11 +47,13 @@ import { RideChatBox } from './RideChatBox';
 import { RideRatingCard } from './RideRatingCard';
 import { ShareTripButton } from './ShareTripButton';
 import { VehicleIcon } from './VehicleIcon';
+import { safeTelHref, sanitizeText } from '../utils/securityUtils';
 
 interface PassengerPortalProps {
   users: User[];
   drivers: Driver[];
   faresZones: FaresZonesConfig;
+  customLocations: CustomLocation[];
   rides: Ride[];
   connectionMode: ConnectionMode;
   loggedInId: string | null;
@@ -79,8 +89,8 @@ interface PassengerPortalProps {
     securityQuestion?: string;
     recoveryAnswer?: string;
   }) => Promise<Driver>;
-  onResetUserPassword?: (id: string, newPassword: string) => Promise<void>;
-  onResetDriverPassword?: (id: string, newPassword: string) => Promise<void>;
+  onResetUserPassword?: (id: string, newPassword: string, recoveryAnswer: string) => Promise<void>;
+  onResetDriverPassword?: (id: string, newPassword: string, recoveryAnswer: string) => Promise<void>;
   onCreateRide: (input: {
     passengerId: string;
     passengerName: string;
@@ -88,6 +98,10 @@ interface PassengerPortalProps {
     zone: string;
     pickup: string;
     dropoff: string;
+    pickupLat?: number;
+    pickupLng?: number;
+    dropoffLat?: number;
+    dropoffLng?: number;
     distanceKm: number;
     vehicleType: VehicleType;
     fare: number;
@@ -123,6 +137,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
   users,
   drivers,
   faresZones,
+  customLocations,
   rides,
   connectionMode,
   loggedInId,
@@ -178,6 +193,8 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
 
   const [pickup, setPickup] = useState<string>(currentZone?.points[0]?.nameBn || '');
   const [dropoff, setDropoff] = useState<string>(currentZone?.points[1]?.nameBn || '');
+  const [pickupCoords, setPickupCoords] = useState<LatLngTuple | null>(null);
+  const [dropoffCoords, setDropoffCoords] = useState<LatLngTuple | null>(null);
   const [mapSelectMode, setMapSelectMode] = useState<'pickup' | 'dropoff'>('pickup');
 
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleType>('মটরবাইক');
@@ -186,6 +203,31 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
   const [bookingBusy, setBookingBusy] = useState(false);
   const [bookingError, setBookingError] = useState('');
 
+  function resolveKnownCoords(nameBn: string, preferredZone?: typeof currentZone): LatLngTuple | null {
+    const clean = nameBn.trim().toLowerCase();
+    if (!clean) return null;
+    const customMatch = customLocations.find(
+      (l) =>
+        l.active &&
+        typeof l.lat === 'number' &&
+        typeof l.lng === 'number' &&
+        (l.nameBn.trim().toLowerCase() === clean ||
+          (l.nameEn || '').trim().toLowerCase() === clean)
+    );
+    if (customMatch && typeof customMatch.lat === 'number' && typeof customMatch.lng === 'number') {
+      return [customMatch.lat, customMatch.lng];
+    }
+    if (preferredZone) {
+      const pt = preferredZone.points.find((p) => p.nameBn.trim().toLowerCase() === clean);
+      if (pt) return getPointLatLng(preferredZone, pt);
+    }
+    for (const z of activeZones) {
+      const pt = z.points.find((p) => p.nameBn.trim().toLowerCase() === clean);
+      if (pt) return getPointLatLng(z, pt);
+    }
+    return null;
+  }
+
   // Initialize default pickup & dropoff when empty or on initial load
   useEffect(() => {
     if (!currentZone) return;
@@ -193,9 +235,11 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
     if (pts.length >= 2) {
       if (!pickup) {
         setPickup(pts[0].nameBn);
+        setPickupCoords(getPointLatLng(currentZone, pts[0]));
       }
       if (!dropoff) {
         setDropoff(pts[1].nameBn);
+        setDropoffCoords(getPointLatLng(currentZone, pts[1]));
       }
     }
   }, [currentZone, pickup, dropoff]);
@@ -206,6 +250,8 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
     if (nextZone && nextZone.points.length >= 2) {
       setPickup(nextZone.points[0].nameBn);
       setDropoff(nextZone.points[1].nameBn);
+      setPickupCoords(getPointLatLng(nextZone, nextZone.points[0]));
+      setDropoffCoords(getPointLatLng(nextZone, nextZone.points[1]));
     }
   }
 
@@ -273,9 +319,77 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
     return map;
   }, [rides]);
 
-  const distanceKm = useMemo(
-    () => calculateZoneDistanceKm(currentZone, pickup, dropoff, activeZones),
-    [currentZone, pickup, dropoff, activeZones]
+  const resolvedP1Coord = useMemo(
+    () => pickupCoords || resolveKnownCoords(pickup, currentZone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pickupCoords, pickup, currentZone, customLocations, activeZones]
+  );
+
+  const resolvedP2Coord = useMemo(
+    () => dropoffCoords || resolveKnownCoords(dropoff, currentZone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dropoffCoords, dropoff, currentZone, customLocations, activeZones]
+  );
+
+  const instantDistanceKm = useMemo(() => {
+    if (!pickup.trim() || !dropoff.trim() || pickup.trim() === dropoff.trim()) {
+      return 0;
+    }
+    if (resolvedP1Coord && resolvedP2Coord) {
+      return haversineDistanceKm(resolvedP1Coord, resolvedP2Coord);
+    }
+    return calculateZoneDistanceKm(currentZone, pickup, dropoff, activeZones);
+  }, [resolvedP1Coord, resolvedP2Coord, currentZone, pickup, dropoff, activeZones]);
+
+  const [osrmRoadKm, setOsrmRoadKm] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (
+      !resolvedP1Coord ||
+      !resolvedP2Coord ||
+      !pickup.trim() ||
+      !dropoff.trim() ||
+      pickup.trim() === dropoff.trim()
+    ) {
+      setOsrmRoadKm(null);
+      return;
+    }
+    const controller = new AbortController();
+    setOsrmRoadKm(null);
+    const timer = setTimeout(async () => {
+      const roadKm = await fetchOsrmRoadDistanceKm(resolvedP1Coord, resolvedP2Coord, controller.signal);
+      if (!controller.signal.aborted && typeof roadKm === 'number' && roadKm > 0) {
+        setOsrmRoadKm(roadKm);
+      }
+    }, 220);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [resolvedP1Coord, resolvedP2Coord, pickup, dropoff]);
+
+  const distanceKm = osrmRoadKm ?? instantDistanceKm;
+  const distanceMethodLabelBn =
+    osrmRoadKm !== null
+      ? 'সড়ক দূরত্ব'
+      : resolvedP1Coord && resolvedP2Coord
+        ? 'GPS আনুমানিক'
+        : 'আনুমানিক রুট';
+
+  const pricingOptions = useMemo<FarePricingOptions>(
+    () => ({
+      fareRoundingStep: faresZones.fareRoundingStep,
+      globalAdjustmentPercent: faresZones.globalAdjustmentPercent,
+      nightPeakEnabled: faresZones.nightPeakEnabled,
+      nightPeakCharge: faresZones.nightPeakCharge,
+    }),
+    [
+      faresZones.fareRoundingStep,
+      faresZones.globalAdjustmentPercent,
+      faresZones.nightPeakEnabled,
+      faresZones.nightPeakCharge,
+    ]
   );
 
   const selectedFareConfig = useMemo(
@@ -288,14 +402,16 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
     [faresZones.fares]
   );
 
-  const estimatedFare = useMemo(
-    () => calculateFare(selectedFareConfig, distanceKm),
-    [selectedFareConfig, distanceKm]
+  const selectedBreakdown = useMemo(
+    () => calculateFareBreakdown(selectedFareConfig, distanceKm, pricingOptions),
+    [selectedFareConfig, distanceKm, pricingOptions]
   );
 
+  const estimatedFare = selectedBreakdown.finalFare;
+
   const ambulanceEstimatedFare = useMemo(
-    () => calculateFare(ambulanceFareConfig, distanceKm),
-    [ambulanceFareConfig, distanceKm]
+    () => calculateFare(ambulanceFareConfig, distanceKm, pricingOptions),
+    [ambulanceFareConfig, distanceKm, pricingOptions]
   );
 
   function handleAuthSuccess(role: 'passenger' | 'driver', id: string) {
@@ -311,27 +427,39 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
   }
 
   function handleMapPointSelect(pointNameBn: string) {
+    const nextCoord = resolveKnownCoords(pointNameBn, currentZone);
     if (mapSelectMode === 'pickup') {
       setPickup(pointNameBn);
+      setPickupCoords(nextCoord);
       if (pointNameBn === dropoff && currentZone) {
         const alt = currentZone.points.find((p) => p.nameBn !== pointNameBn);
-        if (alt) setDropoff(alt.nameBn);
+        if (alt) {
+          setDropoff(alt.nameBn);
+          setDropoffCoords(getPointLatLng(currentZone, alt));
+        }
       }
       setMapSelectMode('dropoff');
     } else {
       if (pointNameBn === pickup && currentZone) {
         const alt = currentZone.points.find((p) => p.nameBn !== pointNameBn);
-        if (alt) setPickup(alt.nameBn);
+        if (alt) {
+          setPickup(alt.nameBn);
+          setPickupCoords(getPointLatLng(currentZone, alt));
+        }
       }
       setDropoff(pointNameBn);
+      setDropoffCoords(nextCoord);
       setMapSelectMode('pickup');
     }
   }
 
   function handleSwapLocations() {
     const prevPickup = pickup;
+    const prevPickupCoords = pickupCoords;
     setPickup(dropoff);
+    setPickupCoords(dropoffCoords);
     setDropoff(prevPickup);
+    setDropoffCoords(prevPickupCoords);
   }
 
   async function submitRideBooking(vehicleOverride?: VehicleType, forceEmergency?: boolean) {
@@ -340,13 +468,16 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
       setTab('live');
       return;
     }
-    if (!pickup || !dropoff || pickup === dropoff) {
+    const cleanPickup = sanitizeText(pickup, 120);
+    const cleanDropoff = sanitizeText(dropoff, 120);
+    if (!cleanPickup || !cleanDropoff || cleanPickup === cleanDropoff) {
       setBookingError('পিকআপ এবং গন্তব্য আলাদা হতে হবে।');
       return;
     }
     const targetVehicle = vehicleOverride || selectedVehicle;
     const cfg = faresZones.fares.find((f) => f.vehicleType === targetVehicle);
-    const fare = calculateFare(cfg, distanceKm);
+    const fare = calculateFare(cfg, distanceKm, pricingOptions);
+    const cleanTrxId = paymentMethod === 'Cash' ? '' : sanitizeText(transactionId, 64);
 
     setBookingError('');
     setBookingBusy(true);
@@ -356,13 +487,19 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
         passengerName: currentUser.name,
         passengerPhone: currentUser.phone,
         zone: currentZone.nameBn,
-        pickup,
-        dropoff,
+        pickup: cleanPickup,
+        dropoff: cleanDropoff,
+        ...(resolvedP1Coord
+          ? { pickupLat: resolvedP1Coord[0], pickupLng: resolvedP1Coord[1] }
+          : {}),
+        ...(resolvedP2Coord
+          ? { dropoffLat: resolvedP2Coord[0], dropoffLng: resolvedP2Coord[1] }
+          : {}),
         distanceKm,
         vehicleType: targetVehicle,
         fare,
         paymentMethod,
-        transactionId: paymentMethod === 'Cash' ? '' : transactionId,
+        transactionId: cleanTrxId,
         isEmergency: Boolean(forceEmergency || targetVehicle === 'এ্যাম্বুলেন্স'),
       });
       setTransactionId('');
@@ -402,10 +539,6 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
     ? faresZones.zones.find((z) => z.nameBn === displayRide.zone) || currentZone
     : currentZone;
 
-  const distanceCharge = selectedFareConfig
-    ? Math.round(distanceKm * selectedFareConfig.perKmRate)
-    : 0;
-
   return (
     <div className="h-full flex flex-col bg-slate-50 relative">
       {/* Compact Sticky App Header */}
@@ -444,6 +577,16 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
       <main className="flex-1 overflow-y-auto no-scrollbar p-4 space-y-4">
         {tab === 'book' && (
           <>
+            {/* Featured Rural Ride-Sharing Hero Banner */}
+            <div className="rounded-2xl overflow-hidden border border-slate-200 shadow-xs bg-slate-900">
+              <img
+                src="/assets/aistudio/1_35591f52.png"
+                alt="গতি রাইড — প্রতিটি জেলা ও গ্রামের সহজ, সাশ্রয়ী রাইড শেয়ারিং"
+                referrerPolicy="no-referrer"
+                className="w-full h-auto object-cover block"
+              />
+            </div>
+
             {activeRide && (
               <button
                 type="button"
@@ -551,7 +694,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                             </div>
 
                             <a
-                              href={`tel:${amb.phone}`}
+                              href={safeTelHref(amb.phone)}
                               className="min-h-[38px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
                             >
                               <Phone className="w-3.5 h-3.5" />
@@ -579,6 +722,122 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                 </div>
               )}
             </section>
+
+            {/* Pickup & Drop-off Searchable Autocomplete Inputs (Top Priority) */}
+            <section className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-xs font-bold text-slate-700">রুট নির্বাচন · Route</span>
+                  <p className="text-[10px] text-slate-500">
+                    পিকআপ বা গন্তব্যে জায়গার নাম লিখলেই অটো সাজেশন আসবে
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMapSelectMode('pickup')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                      mapSelectMode === 'pickup'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'text-slate-500 hover:bg-slate-100'
+                    }`}
+                  >
+                    পিকআপ পিন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMapSelectMode('dropoff')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                      mapSelectMode === 'dropoff'
+                        ? 'bg-rose-100 text-rose-800'
+                        : 'text-slate-500 hover:bg-slate-100'
+                    }`}
+                  >
+                    গন্তব্য পিন
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="flex-1 space-y-2.5 min-w-0">
+                  <LocationAutocompleteInput
+                    roleLabel="পিকআপ স্থান"
+                    placeholder="পিকআপ লিখুন বা GPS ব্যবহার করুন..."
+                    dotColorClass="bg-emerald-600"
+                    value={pickup}
+                    otherValue={dropoff}
+                    otherRoleLabel="গন্তব্য"
+                    zones={activeZones}
+                    currentZone={currentZone}
+                    customLocations={customLocations}
+                    enableGpsButton
+                    onSelect={(opt) => {
+                      setPickup(opt.nameBn);
+                      if (typeof opt.lat === 'number' && typeof opt.lng === 'number') {
+                        setPickupCoords([opt.lat, opt.lng]);
+                      } else {
+                        setPickupCoords(resolveKnownCoords(opt.nameBn, opt.zone || currentZone));
+                      }
+                      if (opt.zone && opt.zone.nameBn !== currentZone?.nameBn) {
+                        setSelectedZoneName(opt.zone.nameBn);
+                      }
+                      if (opt.nameBn === dropoff && opt.zone && opt.zone.points.length >= 2) {
+                        const alt = opt.zone.points.find((p) => p.nameBn !== opt.nameBn);
+                        if (alt) {
+                          setDropoff(alt.nameBn);
+                          setDropoffCoords(getPointLatLng(opt.zone, alt));
+                        }
+                      }
+                    }}
+                  />
+
+                  <LocationAutocompleteInput
+                    roleLabel="গন্তব্য"
+                    placeholder="গন্তব্য লিখুন (যেমন: লোহাগড়া, চিত্রা ঘাট...)"
+                    dotColorClass="bg-rose-600"
+                    value={dropoff}
+                    otherValue={pickup}
+                    otherRoleLabel="পিকআপ"
+                    zones={activeZones}
+                    currentZone={currentZone}
+                    customLocations={customLocations}
+                    onSelect={(opt) => {
+                      setDropoff(opt.nameBn);
+                      if (typeof opt.lat === 'number' && typeof opt.lng === 'number') {
+                        setDropoffCoords([opt.lat, opt.lng]);
+                      } else {
+                        setDropoffCoords(resolveKnownCoords(opt.nameBn, opt.zone || currentZone));
+                      }
+                    }}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSwapLocations}
+                  className="w-10 h-10 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+                  title="অদলবদল করুন · Swap"
+                >
+                  <ArrowUpDown className="w-4 h-4" />
+                </button>
+              </div>
+            </section>
+
+            {/* Interactive Route Map */}
+            <InteractiveRouteMap
+              zone={currentZone}
+              allZones={activeZones}
+              customLocations={customLocations}
+              pickup={pickup}
+              dropoff={dropoff}
+              pickupCoords={resolvedP1Coord}
+              dropoffCoords={resolvedP2Coord}
+              distanceKm={distanceKm}
+              vehicleType={selectedVehicle}
+              onlineDrivers={onlineApprovedDrivers}
+              selectionMode={mapSelectMode}
+              onSelectPoint={handleMapPointSelect}
+            />
 
             {/* Service Zone Selector (39 Unions across 3 Upazilas) */}
             <section className="space-y-2">
@@ -663,103 +922,6 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
               </div>
             </section>
 
-            {/* Interactive Route Map */}
-            <InteractiveRouteMap
-              zone={currentZone}
-              allZones={activeZones}
-              pickup={pickup}
-              dropoff={dropoff}
-              distanceKm={distanceKm}
-              vehicleType={selectedVehicle}
-              onlineDrivers={onlineApprovedDrivers}
-              selectionMode={mapSelectMode}
-              onSelectPoint={handleMapPointSelect}
-            />
-
-            {/* Pickup & Drop-off Searchable Autocomplete Inputs */}
-            <section className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-bold text-slate-700">রুট নির্বাচন · Route</span>
-                  <p className="text-[10px] text-slate-500">
-                    পিকআপ বা গন্তব্যে জায়গার নাম লিখলেই অটো সাজেশন আসবে
-                  </p>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setMapSelectMode('pickup')}
-                    className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                      mapSelectMode === 'pickup'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'text-slate-500 hover:bg-slate-100'
-                    }`}
-                  >
-                    পিকআপ পিন
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMapSelectMode('dropoff')}
-                    className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                      mapSelectMode === 'dropoff'
-                        ? 'bg-rose-100 text-rose-800'
-                        : 'text-slate-500 hover:bg-slate-100'
-                    }`}
-                  >
-                    গন্তব্য পিন
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <div className="flex-1 space-y-2 min-w-0">
-                  <LocationAutocompleteInput
-                    roleLabel="পিকআপ · Pickup"
-                    placeholder="পিকআপ লিখুন (যেমন: রূপগঞ্জ, মাইজপাড়া...)"
-                    dotColorClass="bg-emerald-600"
-                    value={pickup}
-                    otherValue={dropoff}
-                    otherRoleLabel="গন্তব্য"
-                    zones={activeZones}
-                    currentZone={currentZone}
-                    onSelect={(opt) => {
-                      setPickup(opt.nameBn);
-                      if (opt.zone && opt.zone.nameBn !== currentZone?.nameBn) {
-                        setSelectedZoneName(opt.zone.nameBn);
-                      }
-                      if (opt.nameBn === dropoff && opt.zone && opt.zone.points.length >= 2) {
-                        const alt = opt.zone.points.find((p) => p.nameBn !== opt.nameBn);
-                        if (alt) setDropoff(alt.nameBn);
-                      }
-                    }}
-                  />
-
-                  <LocationAutocompleteInput
-                    roleLabel="গন্তব্য · Drop-off"
-                    placeholder="গন্তব্য লিখুন (যেমন: লোহাগড়া, চিত্রা ঘাট...)"
-                    dotColorClass="bg-rose-600"
-                    value={dropoff}
-                    otherValue={pickup}
-                    otherRoleLabel="পিকআপ"
-                    zones={activeZones}
-                    currentZone={currentZone}
-                    onSelect={(opt) => {
-                      setDropoff(opt.nameBn);
-                    }}
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleSwapLocations}
-                  className="w-10 h-10 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
-                  title="অদলবদল করুন · Swap"
-                >
-                  <ArrowUpDown className="w-4 h-4" />
-                </button>
-              </div>
-            </section>
-
             {/* Vehicle Selection (5 Exact Vehicles) */}
             <section>
               <div className="flex items-center justify-between mb-2">
@@ -767,13 +929,13 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                   গাড়ি নির্বাচন করুন · Choose Vehicle
                 </h3>
                 <span className="text-[11px] text-emerald-700 font-bold font-mono-nums">
-                  দূরত্ব: {distanceKm.toFixed(1)} km
+                  {distanceMethodLabelBn}: {distanceKm.toFixed(1)} কিমি
                 </span>
               </div>
 
               <div className="space-y-2">
                 {faresZones.fares.map((item) => {
-                  const price = calculateFare(item, distanceKm);
+                  const price = calculateFare(item, distanceKm, pricingOptions);
                   const isSelected = selectedVehicle === item.vehicleType;
                   const isAmbulance = item.vehicleType === 'এ্যাম্বুলেন্স';
 
@@ -814,7 +976,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                          <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
                             <span>{item.capacity}</span>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono-nums font-medium text-slate-600">
@@ -833,7 +995,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                           ৳{price}
                         </div>
                         <div className="text-[10px] text-slate-400 font-mono-nums">
-                          ~{item.etaMinutes} min
+                          ~{item.etaMinutes} মিনিট
                         </div>
                       </div>
                     </button>
@@ -849,7 +1011,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                   <div className="flex items-center gap-1.5 text-emerald-900">
                     <Calculator className="w-4 h-4 text-emerald-700" />
                     <h3 className="text-xs font-bold">
-                      স্বয়ংক্রিয় ভাড়া হিসাব · Automatic Fare Calculator
+                      স্বয়ংক্রিয় ভাড়া হিসাব · আনুমানিক ভাড়া
                     </h3>
                   </div>
                   <span className="text-[11px] font-bold font-mono-nums text-emerald-800">
@@ -859,25 +1021,63 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
 
                 <div className="space-y-1 text-xs text-slate-700">
                   <div className="flex items-center justify-between">
-                    <span>মোট দূরত্ব · Route Distance</span>
+                    <span>মোট দূরত্ব ({distanceMethodLabelBn})</span>
                     <span className="font-mono-nums font-semibold">
-                      {distanceKm.toFixed(1)} কিমি (km)
+                      {distanceKm.toFixed(1)} কিমি
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span>বেস ভাড়া · Base Fare</span>
+                    <span>বেস ভাড়া</span>
                     <span className="font-mono-nums font-semibold">
-                      ৳{selectedFareConfig.baseFare}
+                      ৳{selectedBreakdown.baseFare}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
                     <span>
-                      দূরত্ব চার্জ ({distanceKm.toFixed(1)} km × ৳{selectedFareConfig.perKmRate}/km)
+                      দূরত্ব চার্জ ({distanceKm.toFixed(1)} কিমি × ৳{selectedFareConfig.perKmRate}/কিমি)
                     </span>
-                    <span className="font-mono-nums font-semibold">৳{distanceCharge}</span>
+                    <span className="font-mono-nums font-semibold">
+                      ৳{selectedBreakdown.distanceCharge}
+                    </span>
                   </div>
+                  {selectedBreakdown.extraCharge > 0 && (
+                    <div className="flex items-center justify-between text-amber-800">
+                      <span>অতিরিক্ত / পিক চার্জ</span>
+                      <span className="font-mono-nums font-semibold">
+                        +৳{selectedBreakdown.extraCharge}
+                      </span>
+                    </div>
+                  )}
+                  {selectedBreakdown.adjustmentPercent !== 0 && (
+                    <div
+                      className={`flex items-center justify-between ${
+                        selectedBreakdown.adjustmentAmount < 0
+                          ? 'text-emerald-700'
+                          : 'text-amber-800'
+                      }`}
+                    >
+                      <span>
+                        {selectedBreakdown.adjustmentAmount < 0
+                          ? `বিশেষ ছাড় (${Math.abs(selectedBreakdown.adjustmentPercent)}%)`
+                          : `পিক / উৎসব সমন্বয় (+${selectedBreakdown.adjustmentPercent}%)`}
+                      </span>
+                      <span className="font-mono-nums font-semibold">
+                        {selectedBreakdown.adjustmentAmount > 0
+                          ? `+৳${selectedBreakdown.adjustmentAmount}`
+                          : `-৳${Math.abs(selectedBreakdown.adjustmentAmount)}`}
+                      </span>
+                    </div>
+                  )}
+                  {selectedBreakdown.minFareApplied && (
+                    <div className="flex items-center justify-between text-slate-600 text-[11px]">
+                      <span>সর্বনিম্ন ভাড়া প্রযোজ্য</span>
+                      <span className="font-mono-nums font-semibold">
+                        ৳{selectedBreakdown.minFare}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between pt-2 border-t border-emerald-200 text-sm font-extrabold text-emerald-900">
-                    <span>সর্বমোট আনুমানিক ভাড়া · Estimated Fare</span>
+                    <span>সর্বমোট আনুমানিক ভাড়া</span>
                     <span className="font-mono-nums text-base">৳{estimatedFare}</span>
                   </div>
                 </div>
@@ -1006,8 +1206,21 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                 <InteractiveRouteMap
                   zone={liveZoneObj}
                   allZones={faresZones.zones}
+                  customLocations={customLocations}
                   pickup={displayRide.pickup}
                   dropoff={displayRide.dropoff}
+                  pickupCoords={
+                    typeof displayRide.pickupLat === 'number' &&
+                    typeof displayRide.pickupLng === 'number'
+                      ? [displayRide.pickupLat, displayRide.pickupLng]
+                      : null
+                  }
+                  dropoffCoords={
+                    typeof displayRide.dropoffLat === 'number' &&
+                    typeof displayRide.dropoffLng === 'number'
+                      ? [displayRide.dropoffLat, displayRide.dropoffLng]
+                      : null
+                  }
                   distanceKm={displayRide.distanceKm}
                   rideStatus={displayRide.status}
                   vehicleType={displayRide.vehicleType}
@@ -1114,7 +1327,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                         </div>
                       </div>
                       <a
-                        href={`tel:${displayRide.driverPhone}`}
+                        href={safeTelHref(displayRide.driverPhone || '')}
                         className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex flex-col items-center justify-center shrink-0"
                       >
                         <span className="inline-flex items-center gap-1">
@@ -1144,7 +1357,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                               </div>
                             </div>
                             <a
-                              href={`tel:${prioritizedAmbulanceDrivers[0].phone}`}
+                              href={safeTelHref(prioritizedAmbulanceDrivers[0].phone)}
                               className="h-9 px-3 rounded-xl bg-rose-600 text-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
                             >
                               <Phone className="w-3.5 h-3.5" /> কল

@@ -61,7 +61,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           onClick={handleEnterNow}
           className="w-full max-w-[260px] h-11 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-bold text-sm shadow-lg shadow-emerald-950/30 inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
         >
-          <span>শুরু করুন · Continue</span>
+          <span>শুরু করুন</span>
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>

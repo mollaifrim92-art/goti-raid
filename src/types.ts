@@ -78,16 +78,54 @@ export interface VehicleFare {
   nameEn: string;
   baseFare: number;
   perKmRate: number;
+  minFare?: number;
+  adjustmentPercent?: number;
+  extraCharge?: number;
   etaMinutes: number;
   capacity: string;
   isEmergency?: boolean;
+}
+
+export type CommissionMode = 'percent' | 'fixed';
+
+export interface CustomLocation {
+  id: string;
+  nameBn: string;
+  nameEn?: string;
+  searchKeywords?: string;
+  upazila: string;
+  district: string;
+  lat?: number;
+  lng?: number;
+  landmarkNote?: string;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CommissionPayment {
+  id: string;
+  driverId: string;
+  driverName: string;
+  driverPhone: string;
+  amount: number;
+  method: PaymentMethod;
+  note?: string;
+  paidAt: number;
+  createdAt: number;
 }
 
 export interface FaresZonesConfig {
   id: string;
   zones: Zone[];
   fares: VehicleFare[];
+  fareRoundingStep?: 1 | 5 | 10;
+  globalAdjustmentPercent?: number;
+  nightPeakEnabled?: boolean;
+  nightPeakCharge?: number;
   commissionRate?: number;
+  commissionMode?: CommissionMode;
+  fixedCommissionAmount?: number;
   minWalletThreshold?: number;
   adminBkashNumber?: string;
   adminNagadNumber?: string;
@@ -107,10 +145,15 @@ export interface Ride {
   zone: string;
   pickup: string;
   dropoff: string;
+  pickupLat?: number;
+  pickupLng?: number;
+  dropoffLat?: number;
+  dropoffLng?: number;
   distanceKm: number;
   vehicleType: VehicleType;
   fare: number;
   commissionRate?: number;
+  commissionMode?: CommissionMode;
   commissionAmount?: number;
   commissionDeducted?: boolean;
   paymentMethod: PaymentMethod;

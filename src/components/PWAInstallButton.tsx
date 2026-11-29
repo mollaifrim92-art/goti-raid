@@ -18,7 +18,7 @@ export const PWAInstallButton: React.FC = () => {
         className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs transition-colors cursor-pointer"
       >
         <Download className="w-3.5 h-3.5" />
-        <span>অ্যাপ ইনস্টল · Install</span>
+        <span>অ্যাপ ইনস্টল করুন</span>
       </button>
     );
   }
@@ -67,7 +67,7 @@ export const PWAInstallButton: React.FC = () => {
                 onClick={() => setShowIOSGuide(false)}
                 className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
               >
-                বুঝেছি · Got it
+                বুঝেছি
               </button>
             </div>
           </div>

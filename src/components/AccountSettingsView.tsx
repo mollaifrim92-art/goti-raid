@@ -14,6 +14,7 @@ import {
 import { DEFAULT_FARES } from '../data/seedData';
 import { Driver, User, VehicleType } from '../types';
 import { isValidMobilePhone, normalizePhoneInput, verifyPassword } from '../utils/authUtils';
+import { sanitizeText } from '../utils/securityUtils';
 import { VehicleIcon } from './VehicleIcon';
 
 type AccountSettingsViewProps =
@@ -82,7 +83,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
   async function handleProfileSave(e: React.FormEvent) {
     e.preventDefault();
     setProfileMsg(null);
-    const cleanName = nameInput.trim();
+    const cleanName = sanitizeText(nameInput, 100);
     if (cleanName.length < 2) {
       setProfileMsg({ type: 'err', text: 'নাম কমপক্ষে ২ অক্ষরের হতে হবে।' });
       return;
@@ -92,7 +93,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
       if (props.role === 'passenger') {
         await props.onUpdateAccount(account.id, { name: cleanName });
       } else {
-        const cleanVehNum = vehicleNumberInput.trim();
+        const cleanVehNum = sanitizeText(vehicleNumberInput, 64);
         if (cleanVehNum.length < 2) {
           setProfileMsg({ type: 'err', text: 'সঠিক গাড়ির নম্বর দিন।' });
           return;
@@ -118,7 +119,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
     e.preventDefault();
     setPhoneMsg(null);
 
-    const normalized = normalizePhoneInput(newPhone);
+    const normalized = normalizePhoneInput(sanitizeText(newPhone, 32));
     if (!isValidMobilePhone(normalized)) {
       setPhoneMsg({ type: 'err', text: 'সঠিক নতুন মোবাইল নম্বর লিখুন (যেমন: 017XXXXXXXX)।' });
       return;
@@ -167,7 +168,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
       setPassMsg({ type: 'err', text: 'বর্তমান পাসওয়ার্ড সঠিক নয়।' });
       return;
     }
-    if (newPassword.length < 4) {
+    if (newPassword.trim().length < 4) {
       setPassMsg({ type: 'err', text: 'নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।' });
       return;
     }
@@ -201,15 +202,17 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
       setRecoveryMsg({ type: 'err', text: 'বর্তমান পাসওয়ার্ড সঠিক নয়।' });
       return;
     }
-    if (recoveryAnswer.trim().length < 4) {
+    const cleanQuestion = sanitizeText(recoveryQuestion, 160);
+    const cleanAnswer = sanitizeText(recoveryAnswer, 64);
+    if (cleanAnswer.length < 4) {
       setRecoveryMsg({ type: 'err', text: 'রিকভারি পিন বা উত্তর কমপক্ষে ৪ অক্ষরের হতে হবে।' });
       return;
     }
     setRecoveryBusy(true);
     try {
       await props.onUpdateAccount(account.id, {
-        securityQuestion: recoveryQuestion,
-        recoveryAnswer: recoveryAnswer.trim(),
+        securityQuestion: cleanQuestion,
+        recoveryAnswer: cleanAnswer,
       });
       setRecoveryAnswer('');
       setRecoveryAuthPass('');

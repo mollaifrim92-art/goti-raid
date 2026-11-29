@@ -45,6 +45,7 @@ export const RideChatBox: React.FC<RideChatBoxProps> = ({
   const messages = useRideMessages(rideId, connectionMode);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [chatError, setChatError] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -58,6 +59,7 @@ export const RideChatBox: React.FC<RideChatBoxProps> = ({
   async function handleSend(rawText: string) {
     const trimmed = rawText.trim();
     if (!trimmed || sending) return;
+    setChatError('');
     setSending(true);
     try {
       await onSendMessage({
@@ -70,6 +72,8 @@ export const RideChatBox: React.FC<RideChatBoxProps> = ({
       if (rawText === text) {
         setText('');
       }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'মেসেজ পাঠানো যায়নি।');
     } finally {
       setSending(false);
     }
@@ -168,6 +172,9 @@ export const RideChatBox: React.FC<RideChatBoxProps> = ({
           <span>পাঠান</span>
         </button>
       </form>
+      {chatError && (
+        <div className="text-[11px] font-medium text-rose-600 px-1">{chatError}</div>
+      )}
     </section>
   );
 };

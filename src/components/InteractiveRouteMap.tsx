@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Crosshair, Maximize2, Navigation } from 'lucide-react';
-import { Driver, RideStatus, VehicleType, Zone } from '../types';
+import { CustomLocation, Driver, RideStatus, VehicleType, Zone } from '../types';
 import {
   buildCurvedRoutePoints,
   getDriverMapPosition,
@@ -17,8 +17,11 @@ import {
 interface InteractiveRouteMapProps {
   zone: Zone | undefined;
   allZones?: Zone[];
+  customLocations?: CustomLocation[];
   pickup: string;
   dropoff: string;
+  pickupCoords?: LatLngTuple | null;
+  dropoffCoords?: LatLngTuple | null;
   distanceKm: number;
   rideStatus?: RideStatus;
   vehicleType?: VehicleType;
@@ -71,7 +74,7 @@ function createLandmarkMarkerElement(
   }
 
   const tag = document.createElement('span');
-  tag.textContent = label;
+  tag.textContent = label.length > 26 ? `${label.slice(0, 24)}…` : label;
   tag.style.marginTop = '2px';
   tag.style.padding = '1px 5px';
   tag.style.borderRadius = '6px';
@@ -100,6 +103,24 @@ function createLandmarkMarkerElement(
   return wrap;
 }
 
+function appendSvgPathNodes(svg: SVGSVGElement, pathMarkup: string) {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(
+      `<svg xmlns="http://www.w3.org/2000/svg">${pathMarkup}</svg>`,
+      'image/svg+xml'
+    );
+    const parsedRoot = doc.documentElement;
+    if (parsedRoot && parsedRoot.nodeName === 'svg') {
+      Array.from(parsedRoot.childNodes).forEach((node) => {
+        svg.appendChild(document.importNode(node, true));
+      });
+    }
+  } catch {
+    // Ignore malformed SVG markup
+  }
+}
+
 function createDriverMarkerElement(driver: Driver): HTMLElement {
   const style = getVehicleMarkerStyle(driver.vehicleType);
   const isAmb = driver.vehicleType === 'এ্যাম্বুলেন্স';
@@ -124,8 +145,7 @@ function createDriverMarkerElement(driver: Driver): HTMLElement {
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('width', '13');
   svg.setAttribute('height', '13');
-  // Static safe vector path strings from getVehicleMarkerStyle
-  svg.innerHTML = style.svgPath;
+  appendSvgPathNodes(svg, style.svgPath);
 
   const text = document.createElement('span');
   text.textContent = style.shortLabelBn;
@@ -152,7 +172,7 @@ function createDriverPopupNode(driver: Driver): HTMLElement {
   header.style.marginBottom = '4px';
 
   const typeBadge = document.createElement('span');
-  typeBadge.textContent = `${driver.vehicleType} (${style.shortLabelEn})`;
+  typeBadge.textContent = driver.vehicleType;
   typeBadge.style.fontSize = '10px';
   typeBadge.style.fontWeight = '700';
   typeBadge.style.padding = '2px 6px';
@@ -224,7 +244,7 @@ function createActiveTripVehicleElement(vehicleType: VehicleType): HTMLElement {
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('width', '14');
   svg.setAttribute('height', '14');
-  svg.innerHTML = style.svgPath;
+  appendSvgPathNodes(svg, style.svgPath);
 
   const text = document.createElement('span');
   text.textContent = style.shortLabelBn;
@@ -272,8 +292,11 @@ function createUserGpsElement(): HTMLElement {
 export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
   zone,
   allZones = [],
+  customLocations = [],
   pickup,
   dropoff,
+  pickupCoords = null,
+  dropoffCoords = null,
   distanceKm,
   rideStatus,
   vehicleType = 'মটরবাইক',
@@ -319,27 +342,74 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
     return null;
   }, [points, zone, allZones, dropoff]);
 
-  const p1 = resolvedP1?.point;
-  const p2 = resolvedP2?.point;
+  const customP1 = useMemo(() => {
+    const clean = pickup.trim().toLowerCase();
+    if (!clean) return null;
+    return (
+      customLocations.find(
+        (l) =>
+          l.active &&
+          typeof l.lat === 'number' &&
+          typeof l.lng === 'number' &&
+          (l.nameBn.trim().toLowerCase() === clean ||
+            (l.nameEn || '').trim().toLowerCase() === clean)
+      ) || null
+    );
+  }, [customLocations, pickup]);
+
+  const customP2 = useMemo(() => {
+    const clean = dropoff.trim().toLowerCase();
+    if (!clean) return null;
+    return (
+      customLocations.find(
+        (l) =>
+          l.active &&
+          typeof l.lat === 'number' &&
+          typeof l.lng === 'number' &&
+          (l.nameBn.trim().toLowerCase() === clean ||
+            (l.nameEn || '').trim().toLowerCase() === clean)
+      ) || null
+    );
+  }, [customLocations, dropoff]);
 
   const zoneCenter = useMemo(() => getZoneCenter(zone), [zone]);
-  const p1LatLng = useMemo(
-    () => (resolvedP1 ? getPointLatLng(resolvedP1.zone, resolvedP1.point) : null),
-    [resolvedP1]
-  );
-  const p2LatLng = useMemo(
-    () => (resolvedP2 ? getPointLatLng(resolvedP2.zone, resolvedP2.point) : null),
-    [resolvedP2]
+
+  const p1LatLng: LatLngTuple | null = useMemo(() => {
+    if (pickupCoords) return pickupCoords;
+    if (customP1 && typeof customP1.lat === 'number' && typeof customP1.lng === 'number') {
+      return [customP1.lat, customP1.lng];
+    }
+    if (resolvedP1) return getPointLatLng(resolvedP1.zone, resolvedP1.point);
+    return null;
+  }, [pickupCoords, customP1, resolvedP1]);
+
+  const p2LatLng: LatLngTuple | null = useMemo(() => {
+    if (dropoffCoords) return dropoffCoords;
+    if (customP2 && typeof customP2.lat === 'number' && typeof customP2.lng === 'number') {
+      return [customP2.lat, customP2.lng];
+    }
+    if (resolvedP2) return getPointLatLng(resolvedP2.zone, resolvedP2.point);
+    return null;
+  }, [dropoffCoords, customP2, resolvedP2]);
+
+  const hasDistinctRoute = Boolean(
+    p1LatLng &&
+      p2LatLng &&
+      pickup.trim() !== '' &&
+      dropoff.trim() !== '' &&
+      pickup.trim() !== dropoff.trim() &&
+      (Math.abs(p1LatLng[0] - p2LatLng[0]) > 0.0001 ||
+        Math.abs(p1LatLng[1] - p2LatLng[1]) > 0.0001)
   );
 
   // Sync displayed distance with geodesic Haversine distance when points exist
   const effectiveDistanceKm = useMemo(() => {
     if (distanceKm > 0) return distanceKm;
-    if (p1LatLng && p2LatLng && pickup !== dropoff) {
+    if (hasDistinctRoute && p1LatLng && p2LatLng) {
       return haversineDistanceKm(p1LatLng, p2LatLng);
     }
     return 0;
-  }, [distanceKm, p1LatLng, p2LatLng, pickup, dropoff]);
+  }, [distanceKm, hasDistinctRoute, p1LatLng, p2LatLng]);
 
   const etaMin =
     effectiveDistanceKm > 0 ? Math.max(4, Math.round(effectiveDistanceKm * 3.2)) : 0;
@@ -440,7 +510,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
     }).addTo(layer);
 
     const gpsPopup = document.createElement('div');
-    gpsPopup.textContent = 'আপনার লাইভ GPS লোকেশন · Your Live Location';
+    gpsPopup.textContent = 'আপনার লাইভ GPS লোকেশন';
     gpsPopup.style.fontSize = '11px';
     gpsPopup.style.fontWeight = '700';
     gpsPopup.style.color = '#1E3A8A';
@@ -481,7 +551,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
     });
   }, [onlineDrivers, p1LatLng, zoneCenter]);
 
-  // Render union landmarks, pickup/dropoff pins, curved route polyline, and moving trip vehicle
+  // Render union landmarks, pickup/dropoff pins (GPS / OSM / Admin / Union), curved route polyline, and moving trip vehicle
   useEffect(() => {
     const map = mapInstanceRef.current;
     const layer = routeLayerRef.current;
@@ -490,11 +560,9 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
     layer.clearLayers();
     const boundsPoints: LatLngTuple[] = [];
 
-    // Route polyline between Pickup and Dropoff
-    if (p1LatLng && p2LatLng && p1?.id !== p2?.id) {
+    if (hasDistinctRoute && p1LatLng && p2LatLng) {
       const curvePts = buildCurvedRoutePoints(p1LatLng, p2LatLng, 18);
 
-      // White/dark emerald outer casing for crisp legibility over OpenStreetMap roads
       L.polyline(curvePts, {
         color: '#064E3B',
         weight: 6,
@@ -511,12 +579,18 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
       }).addTo(layer);
     }
 
+    let renderedPickupMarker = false;
+    let renderedDropoffMarker = false;
+
     // Landmark pins for all points in the active union
     points.forEach((pt) => {
       const latLng = getPointLatLng(zone, pt);
       boundsPoints.push(latLng);
-      const isPickup = pt.nameBn === pickup;
-      const isDropoff = pt.nameBn === dropoff;
+      const isPickup = !pickupCoords && pt.nameBn === pickup;
+      const isDropoff = !dropoffCoords && pt.nameBn === dropoff;
+      if (isPickup) renderedPickupMarker = true;
+      if (isDropoff) renderedDropoffMarker = true;
+
       const role: 'pickup' | 'dropoff' | 'point' = isPickup
         ? 'pickup'
         : isDropoff
@@ -542,30 +616,31 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
       marker.addTo(layer);
     });
 
-    // Also render cross-union pickup or dropoff pin if selected from another union
-    if (resolvedP1 && !resolvedP1.inCurrentZone && p1LatLng) {
+    // Render Pickup pin if it came from GPS / OSM / Admin Custom Location / cross-union
+    if (p1LatLng && pickup && !renderedPickupMarker) {
       boundsPoints.push(p1LatLng);
       L.marker(p1LatLng, {
         icon: L.divIcon({
           className: 'goti-leaflet-icon',
-          html: createLandmarkMarkerElement(resolvedP1.point.nameBn, 'pickup'),
+          html: createLandmarkMarkerElement(pickup, 'pickup'),
           iconSize: [0, 0],
           iconAnchor: [0, 0],
         }),
-        zIndexOffset: 520,
+        zIndexOffset: 540,
       }).addTo(layer);
     }
 
-    if (resolvedP2 && !resolvedP2.inCurrentZone && p2LatLng) {
+    // Render Dropoff pin if it came from GPS / OSM / Admin Custom Location / cross-union
+    if (p2LatLng && dropoff && !renderedDropoffMarker) {
       boundsPoints.push(p2LatLng);
       L.marker(p2LatLng, {
         icon: L.divIcon({
           className: 'goti-leaflet-icon',
-          html: createLandmarkMarkerElement(resolvedP2.point.nameBn, 'dropoff'),
+          html: createLandmarkMarkerElement(dropoff, 'dropoff'),
           iconSize: [0, 0],
           iconAnchor: [0, 0],
         }),
-        zIndexOffset: 520,
+        zIndexOffset: 540,
       }).addTo(layer);
     }
 
@@ -581,7 +656,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
               ? 1
               : null;
 
-    if (progressT !== null && p1LatLng && p2LatLng) {
+    if (progressT !== null && hasDistinctRoute && p1LatLng && p2LatLng) {
       const livePos = interpolateRoutePoint(p1LatLng, p2LatLng, progressT);
       L.marker(livePos, {
         icon: L.divIcon({
@@ -595,7 +670,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
     }
 
     // Fit map view cleanly around active route or union landmarks
-    if (p1LatLng && p2LatLng && p1?.id !== p2?.id) {
+    if (hasDistinctRoute && p1LatLng && p2LatLng) {
       map.fitBounds(L.latLngBounds([p1LatLng, p2LatLng]), {
         padding: [42, 42],
         maxZoom: 15,
@@ -610,7 +685,20 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
     } else {
       map.setView(zoneCenter, 14);
     }
-  }, [zone, points, pickup, dropoff, p1, p2, p1LatLng, p2LatLng, rideStatus, vehicleType, zoneCenter]);
+  }, [
+    zone,
+    points,
+    pickup,
+    dropoff,
+    pickupCoords,
+    dropoffCoords,
+    p1LatLng,
+    p2LatLng,
+    hasDistinctRoute,
+    rideStatus,
+    vehicleType,
+    zoneCenter,
+  ]);
 
   function handleLocateUser() {
     const map = mapInstanceRef.current;
@@ -650,7 +738,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
   function handleFitRoute() {
     const map = mapInstanceRef.current;
     if (!map) return;
-    if (p1LatLng && p2LatLng && p1?.id !== p2?.id) {
+    if (hasDistinctRoute && p1LatLng && p2LatLng) {
       map.fitBounds(L.latLngBounds([p1LatLng, p2LatLng]), {
         padding: [42, 42],
         maxZoom: 15,
@@ -672,7 +760,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         <div className="inline-flex items-center gap-1.5 rounded-lg bg-white/95 backdrop-blur-sm border border-slate-200/90 px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-xs">
           <Navigation className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
           <span className="truncate max-w-[160px]">
-            {zone ? `${zone.nameBn} (${zone.nameEn})` : 'নড়াইল ম্যাপ'}
+            {zone ? `${zone.nameBn} (${zone.upazila || 'নড়াইল'})` : 'নড়াইল ম্যাপ'}
           </span>
         </div>
 
@@ -684,7 +772,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
           )}
           {effectiveDistanceKm > 0 && (
             <div className="rounded-lg bg-emerald-700 text-white px-2.5 py-1 text-xs font-semibold font-mono-nums shadow-xs">
-              {effectiveDistanceKm.toFixed(1)} km · ~{etaMin} min
+              {effectiveDistanceKm.toFixed(1)} কিমি · ~{etaMin} মি.
             </div>
           )}
         </div>
@@ -702,7 +790,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         <button
           type="button"
           onClick={handleLocateUser}
-          title="আমার লাইভ GPS লোকেশন · My Live GPS"
+          title="আমার লাইভ GPS লোকেশন"
           className={`w-8 h-8 rounded-lg border shadow-xs flex items-center justify-center transition-colors cursor-pointer ${
             gpsStatus === 'active'
               ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
@@ -714,7 +802,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         <button
           type="button"
           onClick={handleFitRoute}
-          title="রুট দেখুন · Fit Route"
+          title="রুট দেখুন"
           className="w-8 h-8 rounded-lg bg-white/95 hover:bg-slate-50 text-slate-700 border border-slate-200 shadow-xs flex items-center justify-center transition-colors cursor-pointer"
         >
           <Maximize2 className="w-3.5 h-3.5" />
@@ -738,7 +826,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
           <span>
             ম্যাপে ট্যাপ করে{' '}
             <strong className={selectionMode === 'pickup' ? 'text-emerald-700' : 'text-rose-700'}>
-              {selectionMode === 'pickup' ? 'পিকআপ (Pickup)' : 'গন্তব্য (Drop-off)'}
+              {selectionMode === 'pickup' ? 'পিকআপ স্থান' : 'গন্তব্য স্থান'}
             </strong>{' '}
             বাছাই করুন
           </span>

@@ -95,7 +95,9 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'zones', 'fares', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'zones', 'fares',
-          'commissionRate', 'minWalletThreshold',
+          'fareRoundingStep', 'globalAdjustmentPercent', 'nightPeakEnabled', 'nightPeakCharge',
+          'commissionRate', 'commissionMode', 'fixedCommissionAmount',
+          'minWalletThreshold',
           'adminBkashNumber', 'adminNagadNumber',
           'requireRiderApproval',
           'updatedAt'
@@ -105,7 +107,13 @@ service cloud.firestore {
         && data.zones[0] is map
         && data.fares is list && data.fares.size() == 5
         && data.fares[0] is map
+        && (!('fareRoundingStep' in data) || data.fareRoundingStep in [1, 5, 10])
+        && (!('globalAdjustmentPercent' in data) || (data.globalAdjustmentPercent is number && data.globalAdjustmentPercent >= -50 && data.globalAdjustmentPercent <= 200))
+        && (!('nightPeakEnabled' in data) || data.nightPeakEnabled is bool)
+        && (!('nightPeakCharge' in data) || (data.nightPeakCharge is number && data.nightPeakCharge >= 0 && data.nightPeakCharge <= 2000))
         && (!('commissionRate' in data) || (data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 50))
+        && (!('commissionMode' in data) || data.commissionMode in ['percent', 'fixed'])
+        && (!('fixedCommissionAmount' in data) || (data.fixedCommissionAmount is number && data.fixedCommissionAmount >= 0 && data.fixedCommissionAmount <= 5000))
         && (!('minWalletThreshold' in data) || (data.minWalletThreshold is number && data.minWalletThreshold >= -10000 && data.minWalletThreshold <= 5000))
         && (!('adminBkashNumber' in data) || (data.adminBkashNumber is string && data.adminBkashNumber.size() <= 32))
         && (!('adminNagadNumber' in data) || (data.adminNagadNumber is string && data.adminNagadNumber.size() <= 32))
@@ -124,9 +132,11 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'passengerId', 'passengerName', 'passengerPhone',
           'driverId', 'driverName', 'driverPhone', 'driverVehicleNumber',
-          'zone', 'pickup', 'dropoff', 'distanceKm',
+          'zone', 'pickup', 'dropoff',
+          'pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng',
+          'distanceKm',
           'vehicleType', 'fare',
-          'commissionRate', 'commissionAmount', 'commissionDeducted',
+          'commissionRate', 'commissionMode', 'commissionAmount', 'commissionDeducted',
           'paymentMethod', 'transactionId',
           'isEmergency',
           'ratingByPassenger', 'ratingNoteByPassenger',
@@ -144,10 +154,15 @@ service cloud.firestore {
         && data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 64
         && data.pickup is string && data.pickup.size() >= 1 && data.pickup.size() <= 120
         && data.dropoff is string && data.dropoff.size() >= 1 && data.dropoff.size() <= 120
+        && (!('pickupLat' in data) || (data.pickupLat is number && data.pickupLat >= -90 && data.pickupLat <= 90))
+        && (!('pickupLng' in data) || (data.pickupLng is number && data.pickupLng >= -180 && data.pickupLng <= 180))
+        && (!('dropoffLat' in data) || (data.dropoffLat is number && data.dropoffLat >= -90 && data.dropoffLat <= 90))
+        && (!('dropoffLng' in data) || (data.dropoffLng is number && data.dropoffLng >= -180 && data.dropoffLng <= 180))
         && data.distanceKm is number && data.distanceKm > 0 && data.distanceKm <= 1000
         && isValidVehicleType(data.vehicleType)
         && data.fare is number && data.fare >= 0 && data.fare <= 100000
         && (!('commissionRate' in data) || (data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 50))
+        && (!('commissionMode' in data) || data.commissionMode in ['percent', 'fixed'])
         && (!('commissionAmount' in data) || (data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 100000))
         && (!('commissionDeducted' in data) || data.commissionDeducted is bool)
         && data.paymentMethod in ['Cash', 'bKash', 'Nagad']
@@ -199,6 +214,45 @@ service cloud.firestore {
         && isValidId(data.senderId)
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 300
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    // Validation Blueprint: Admin-Managed Custom Location
+    function isValidCustomLocation(data, locationId) {
+      return data.keys().hasAll(['id', 'nameBn', 'upazila', 'district', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'nameBn', 'nameEn', 'searchKeywords', 'upazila', 'district',
+          'lat', 'lng', 'landmarkNote', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.id == locationId
+        && data.nameBn is string && data.nameBn.size() >= 2 && data.nameBn.size() <= 100
+        && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 100))
+        && (!('searchKeywords' in data) || (data.searchKeywords is string && data.searchKeywords.size() <= 300))
+        && data.upazila is string && data.upazila.size() >= 1 && data.upazila.size() <= 64
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 64
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && (!('landmarkNote' in data) || (data.landmarkNote is string && data.landmarkNote.size() <= 160))
+        && data.active is bool
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Rider Commission Payment Record
+    function isValidCommissionPayment(data, paymentId) {
+      return data.keys().hasAll(['id', 'driverId', 'driverName', 'driverPhone', 'amount', 'method', 'paidAt', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'driverId', 'driverName', 'driverPhone',
+          'amount', 'method', 'note', 'paidAt', 'createdAt'
+        ])
+        && data.id == paymentId
+        && isValidId(data.driverId)
+        && data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 100
+        && data.driverPhone is string && data.driverPhone.size() >= 3 && data.driverPhone.size() <= 32
+        && data.amount is number && data.amount >= 1 && data.amount <= 500000
+        && data.method in ['Cash', 'bKash', 'Nagad']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 160))
+        && data.paidAt is number && data.paidAt > 0
         && data.createdAt is number && data.createdAt > 0;
     }
 
@@ -264,11 +318,14 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'zones', 'fares',
-          'commissionRate', 'minWalletThreshold',
+          'fareRoundingStep', 'globalAdjustmentPercent', 'nightPeakEnabled', 'nightPeakCharge',
+          'commissionRate', 'commissionMode', 'fixedCommissionAmount',
+          'minWalletThreshold',
           'adminBkashNumber', 'adminNagadNumber',
           'requireRiderApproval',
           'updatedAt'
         ]);
+      allow delete: if false;
     }
 
     // Collection: rides
@@ -296,7 +353,7 @@ service cloud.firestore {
               (existing().status == 'arrived' && incoming().status == 'on_trip'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
               (existing().status == 'on_trip' && incoming().status == 'completed'
-                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'commissionRate', 'commissionAmount', 'commissionDeducted', 'updatedAt'])) ||
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'commissionRate', 'commissionMode', 'commissionAmount', 'commissionDeducted', 'updatedAt'])) ||
               // Passenger cancels before trip starts
               (existing().status in ['searching', 'accepted', 'arrived'] && incoming().status == 'cancelled'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
@@ -346,6 +403,28 @@ service cloud.firestore {
         && incoming().status in ['approved', 'rejected']
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedAt', 'updatedAt']);
       allow delete: if isValidId(topupId) && isAdmin();
+    }
+
+    // Collection: locations (Admin-Managed Custom Places / Stands)
+    match /locations/{locationId} {
+      allow get: if isValidId(locationId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(locationId) && isValidCustomLocation(incoming(), locationId);
+      allow update: if isValidId(locationId)
+        && isValidCustomLocation(incoming(), locationId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(locationId);
+    }
+
+    // Collection: commission_payments (Admin-Recorded Rider Commission Payments)
+    match /commission_payments/{paymentId} {
+      allow get: if isValidId(paymentId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(paymentId)
+        && isValidCommissionPayment(incoming(), paymentId)
+        && exists(/databases/$(database)/documents/drivers/$(incoming().driverId));
+      allow delete: if isValidId(paymentId) && isAdmin();
     }
   }
 }

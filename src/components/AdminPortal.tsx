@@ -3,6 +3,7 @@ import {
   Activity,
   Archive,
   Ban,
+  Calendar,
   Car,
   Check,
   CheckCircle2,
@@ -13,6 +14,8 @@ import {
   Eye,
   FileJson,
   FileSpreadsheet,
+  Loader2,
+  LocateFixed,
   Lock,
   LogOut,
   MapPin,
@@ -38,10 +41,17 @@ import {
 import {
   AMBULANCE_CATEGORIES,
   calculateCommissionAmount,
+  calculateFareBreakdown,
   DEFAULT_ADMIN_BKASH,
   DEFAULT_ADMIN_NAGAD,
+  DEFAULT_COMMISSION_MODE,
   DEFAULT_COMMISSION_RATE,
+  DEFAULT_FARE_ROUNDING_STEP,
+  DEFAULT_FIXED_COMMISSION,
+  DEFAULT_GLOBAL_ADJUSTMENT_PERCENT,
   DEFAULT_MIN_WALLET_THRESHOLD,
+  DEFAULT_NIGHT_PEAK_CHARGE,
+  DEFAULT_NIGHT_PEAK_ENABLED,
   DEFAULT_REQUIRE_RIDER_APPROVAL,
   getDriverWalletBalance,
   SECURITY_QUESTIONS,
@@ -53,6 +63,23 @@ import {
   isValidMobilePhone,
   normalizePhoneInput,
 } from '../utils/authUtils';
+import { detectBrowserGps } from '../utils/geocodingUtils';
+import { scoreBilingualLocationMatch } from '../utils/locationSearch';
+import {
+  checkAuthLockout,
+  claimInitialAdminPassword,
+  clearAuthFailures,
+  getExpectedAdminUsername,
+  isAdminPasswordConfigured,
+  isEnvAdminPasswordActive,
+  isValidAdminSession,
+  issueAdminSessionToken,
+  recordAuthFailure,
+  revokeAdminSession,
+  sanitizeText,
+  updateAdminPasswordHash,
+  verifyAdminCredentials,
+} from '../utils/securityUtils';
 import {
   downloadCsvFile,
   downloadJsonFile,
@@ -61,10 +88,14 @@ import {
 } from '../utils/exportUtils';
 import { generateAndDownloadAllFilesZip } from '../utils/zipExport';
 import {
+  CommissionMode,
+  CommissionPayment,
   ConnectionMode,
+  CustomLocation,
   Driver,
   DriverStatus,
   FaresZonesConfig,
+  PaymentMethod,
   Ride,
   UpazilaName,
   User,
@@ -82,8 +113,12 @@ interface AdminPortalProps {
   faresZones: FaresZonesConfig;
   rides: Ride[];
   walletTopUps: WalletTopUpRequest[];
+  locations: CustomLocation[];
+  commissionPayments: CommissionPayment[];
   connectionMode: ConnectionMode;
   connectionNote: string;
+  adminToken: string | null;
+  onAdminAuthenticated: (token: string | null) => void;
   onCreateUser: (input: {
     name: string;
     phone: string;
@@ -146,7 +181,13 @@ interface AdminPortalProps {
     zones: Zone[],
     fares: VehicleFare[],
     settingsPatch?: {
+      fareRoundingStep?: 1 | 5 | 10;
+      globalAdjustmentPercent?: number;
+      nightPeakEnabled?: boolean;
+      nightPeakCharge?: number;
       commissionRate?: number;
+      commissionMode?: CommissionMode;
+      fixedCommissionAmount?: number;
       minWalletThreshold?: number;
       adminBkashNumber?: string;
       adminNagadNumber?: string;
@@ -158,6 +199,28 @@ interface AdminPortalProps {
     decision: 'approved' | 'rejected',
     adminNote?: string
   ) => Promise<void>;
+  onCreateLocation: (input: {
+    nameBn: string;
+    nameEn?: string;
+    searchKeywords?: string;
+    upazila: string;
+    district?: string;
+    lat?: number;
+    lng?: number;
+    landmarkNote?: string;
+    active?: boolean;
+  }) => Promise<CustomLocation>;
+  onUpdateLocation: (
+    id: string,
+    patch: Partial<Omit<CustomLocation, 'id' | 'createdAt' | 'updatedAt'>>
+  ) => Promise<void>;
+  onDeleteLocation: (id: string) => Promise<void>;
+  onRecordCommissionPayment: (input: {
+    driver: Driver;
+    amount: number;
+    method: PaymentMethod;
+    note?: string;
+  }) => Promise<CommissionPayment>;
   onResetDemoData: () => Promise<void>;
 }
 
@@ -167,8 +230,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   faresZones,
   rides,
   walletTopUps,
+  locations,
+  commissionPayments,
   connectionMode,
   connectionNote,
+  adminToken,
+  onAdminAuthenticated,
   onCreateUser,
   onUpdateUser,
   onDeleteUser,
@@ -177,17 +244,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onDeleteDriver,
   onSaveFaresZones,
   onReviewWalletTopUp,
+  onCreateLocation,
+  onUpdateLocation,
+  onDeleteLocation,
+  onRecordCommissionPayment,
   onResetDemoData,
 }) => {
-  const [isAdminAuth, setIsAdminAuth] = useState(false);
+  const isAdminAuth = isValidAdminSession(adminToken);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [adminBusy, setAdminBusy] = useState(false);
+
+  const [setupUsername, setSetupUsername] = useState(() => getExpectedAdminUsername());
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirm, setSetupConfirm] = useState('');
+  const [setupError, setSetupError] = useState('');
+
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
+  const [adminPassError, setAdminPassError] = useState('');
+  const [adminPassNotice, setAdminPassNotice] = useState('');
 
   const [tab, setTab] = useState<
-    'rides' | 'passengers' | 'drivers' | 'fares' | 'wallet' | 'zones' | 'publish'
+    'rides' | 'passengers' | 'drivers' | 'fares' | 'wallet' | 'locations' | 'zones' | 'publish'
   >('rides');
-  const [rideFilter, setRideFilter] = useState<'all' | 'ongoing' | 'emergency' | 'completed' | 'cancelled'>('all');
+  const [rideFilter, setRideFilter] = useState<
+    'all' | 'pending' | 'ongoing' | 'emergency' | 'completed' | 'cancelled'
+  >('all');
+  const [rideDateFilter, setRideDateFilter] = useState('');
   const [driverStatusFilter, setDriverStatusFilter] = useState<'all' | DriverStatus>('all');
   const [driverVehicleFilter, setDriverVehicleFilter] = useState<'all' | VehicleType>('all');
   const [selectedDriverDetailId, setSelectedDriverDetailId] = useState<string | null>(null);
@@ -235,13 +320,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     status: 'approved',
   });
 
-  // Fares Draft State
+  // Fares & Dynamic Pricing Draft State
   const [faresDraft, setFaresDraft] = useState<VehicleFare[]>(faresZones.fares);
+  const [fareRoundingStepDraft, setFareRoundingStepDraft] = useState<1 | 5 | 10>(
+    faresZones.fareRoundingStep === 10 || faresZones.fareRoundingStep === 1
+      ? faresZones.fareRoundingStep
+      : DEFAULT_FARE_ROUNDING_STEP
+  );
+  const [globalAdjustmentDraft, setGlobalAdjustmentDraft] = useState<number>(
+    faresZones.globalAdjustmentPercent ?? DEFAULT_GLOBAL_ADJUSTMENT_PERCENT
+  );
+  const [nightPeakEnabledDraft, setNightPeakEnabledDraft] = useState<boolean>(
+    faresZones.nightPeakEnabled ?? DEFAULT_NIGHT_PEAK_ENABLED
+  );
+  const [nightPeakChargeDraft, setNightPeakChargeDraft] = useState<number>(
+    faresZones.nightPeakCharge ?? DEFAULT_NIGHT_PEAK_CHARGE
+  );
   const [faresSavedNotice, setFaresSavedNotice] = useState(false);
 
   // Commission & Wallet Settings Draft State
+  const [commissionModeDraft, setCommissionModeDraft] = useState<CommissionMode>(
+    faresZones.commissionMode ?? DEFAULT_COMMISSION_MODE
+  );
   const [commissionRateDraft, setCommissionRateDraft] = useState<number>(
     faresZones.commissionRate ?? DEFAULT_COMMISSION_RATE
+  );
+  const [fixedCommissionDraft, setFixedCommissionDraft] = useState<number>(
+    faresZones.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION
   );
   const [minThresholdDraft, setMinThresholdDraft] = useState<number>(
     faresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD
@@ -256,10 +361,82 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [topUpBusyId, setTopUpBusyId] = useState<string | null>(null);
   const [walletActionError, setWalletActionError] = useState('');
 
+  // Commission Payment Modal / Panel State
+  const [payCommissionDriver, setPayCommissionDriver] = useState<Driver | null>(null);
+  const [payCommissionAmount, setPayCommissionAmount] = useState('');
+  const [payCommissionMethod, setPayCommissionMethod] = useState<PaymentMethod>('Cash');
+  const [payCommissionNote, setPayCommissionNote] = useState('');
+  const [payCommissionBusy, setPayCommissionBusy] = useState(false);
+
+  // Location Management State
+  const [editingLocationId, setEditingLocationId] = useState<string | null>(null);
+  const [locationSearchQuery, setLocationSearchQuery] = useState('');
+  const [locationGpsBusy, setLocationGpsBusy] = useState(false);
+  const [locationSaving, setLocationSaving] = useState(false);
+  const [locationFormError, setLocationFormError] = useState('');
+  const [locationListError, setLocationListError] = useState('');
+  const [editLocationForm, setEditLocationForm] = useState<{
+    nameBn: string;
+    nameEn: string;
+    searchKeywords: string;
+    upazila: string;
+    district: string;
+    lat: string;
+    lng: string;
+    landmarkNote: string;
+    active: boolean;
+  }>({
+    nameBn: '',
+    nameEn: '',
+    searchKeywords: '',
+    upazila: 'নড়াইল সদর',
+    district: 'নড়াইল',
+    lat: '',
+    lng: '',
+    landmarkNote: '',
+    active: true,
+  });
+  const [editLocationGpsBusy, setEditLocationGpsBusy] = useState(false);
+  const [editLocationSaving, setEditLocationSaving] = useState(false);
+  const [editLocationError, setEditLocationError] = useState('');
+  const [locationForm, setLocationForm] = useState<{
+    nameBn: string;
+    nameEn: string;
+    searchKeywords: string;
+    upazila: string;
+    district: string;
+    lat: string;
+    lng: string;
+    landmarkNote: string;
+    active: boolean;
+  }>({
+    nameBn: '',
+    nameEn: '',
+    searchKeywords: '',
+    upazila: 'নড়াইল সদর',
+    district: 'নড়াইল',
+    lat: '',
+    lng: '',
+    landmarkNote: '',
+    active: true,
+  });
+
   // Keep faresDraft & wallet settings synced when external changes occur unless editing
   React.useEffect(() => {
     setFaresDraft(faresZones.fares);
+    setFareRoundingStepDraft(
+      faresZones.fareRoundingStep === 10 || faresZones.fareRoundingStep === 1
+        ? faresZones.fareRoundingStep
+        : DEFAULT_FARE_ROUNDING_STEP
+    );
+    setGlobalAdjustmentDraft(
+      faresZones.globalAdjustmentPercent ?? DEFAULT_GLOBAL_ADJUSTMENT_PERCENT
+    );
+    setNightPeakEnabledDraft(faresZones.nightPeakEnabled ?? DEFAULT_NIGHT_PEAK_ENABLED);
+    setNightPeakChargeDraft(faresZones.nightPeakCharge ?? DEFAULT_NIGHT_PEAK_CHARGE);
+    setCommissionModeDraft(faresZones.commissionMode ?? DEFAULT_COMMISSION_MODE);
     setCommissionRateDraft(faresZones.commissionRate ?? DEFAULT_COMMISSION_RATE);
+    setFixedCommissionDraft(faresZones.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION);
     setMinThresholdDraft(faresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD);
     setAdminBkashDraft(faresZones.adminBkashNumber || DEFAULT_ADMIN_BKASH);
     setAdminNagadDraft(faresZones.adminNagadNumber || DEFAULT_ADMIN_NAGAD);
@@ -291,6 +468,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const stats = useMemo(() => {
     const commissionRate = faresZones.commissionRate ?? DEFAULT_COMMISSION_RATE;
+    const commissionMode: CommissionMode =
+      faresZones.commissionMode === 'fixed' ? 'fixed' : 'percent';
+    const fixedCommissionAmount = faresZones.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION;
     const minThreshold = faresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
     const activeList = rides.filter((r) =>
       ['searching', 'accepted', 'arrived', 'on_trip'].includes(r.status)
@@ -305,9 +485,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         sum +
         (typeof r.commissionAmount === 'number'
           ? r.commissionAmount
-          : calculateCommissionAmount(r.fare, commissionRate)),
+          : calculateCommissionAmount(
+              r.fare,
+              commissionRate,
+              commissionMode,
+              fixedCommissionAmount
+            )),
       0
     );
+    const totalCommissionSettled = commissionPayments.reduce((sum, cp) => sum + cp.amount, 0);
     const pendingTopUpsCount = walletTopUps.filter((t) => t.status === 'pending').length;
     const lowBalanceDrivers = drivers.filter(
       (d) => getDriverWalletBalance(d) < minThreshold
@@ -327,12 +513,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       completedRides: completedRides.length,
       totalRevenue: revenue,
       totalCommission,
+      totalCommissionSettled,
+      commissionMode,
       commissionRate,
+      fixedCommissionAmount,
       minThreshold,
       pendingTopUpsCount,
       lowBalanceDrivers,
     };
-  }, [users, drivers, rides, faresZones.commissionRate, faresZones.minWalletThreshold, walletTopUps]);
+  }, [
+    users,
+    drivers,
+    rides,
+    faresZones.commissionRate,
+    faresZones.commissionMode,
+    faresZones.fixedCommissionAmount,
+    faresZones.minWalletThreshold,
+    walletTopUps,
+    commissionPayments,
+  ]);
 
   const driverRatingMap = useMemo(() => {
     const map = new Map<string, { total: number; count: number }>();
@@ -364,9 +563,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const filteredRides = useMemo(() => {
     return rides
       .filter((r) => {
+        if (rideFilter === 'pending' && r.status !== 'searching') {
+          return false;
+        }
         if (
           rideFilter === 'ongoing' &&
-          !['searching', 'accepted', 'arrived', 'on_trip'].includes(r.status)
+          !['accepted', 'arrived', 'on_trip'].includes(r.status)
         ) {
           return false;
         }
@@ -378,11 +580,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         }
         if (rideFilter === 'completed' && r.status !== 'completed') return false;
         if (rideFilter === 'cancelled' && r.status !== 'cancelled') return false;
+        if (rideDateFilter) {
+          const d = new Date(r.createdAt);
+          const localYmd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+            d.getDate()
+          ).padStart(2, '0')}`;
+          if (localYmd !== rideDateFilter) return false;
+        }
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
           return (
             r.passengerName.toLowerCase().includes(q) ||
+            r.passengerPhone.toLowerCase().includes(q) ||
             (r.driverName || '').toLowerCase().includes(q) ||
+            (r.driverPhone || '').toLowerCase().includes(q) ||
+            (r.driverVehicleNumber || '').toLowerCase().includes(q) ||
             r.zone.toLowerCase().includes(q) ||
             r.pickup.toLowerCase().includes(q) ||
             r.dropoff.toLowerCase().includes(q)
@@ -400,32 +612,167 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         if (aActiveUrgent !== bActiveUrgent) return Number(bActiveUrgent) - Number(aActiveUrgent);
         return b.createdAt - a.createdAt;
       });
-  }, [rides, rideFilter, searchQuery]);
+  }, [rides, rideFilter, rideDateFilter, searchQuery]);
 
-  function handleAdminLogin(e: React.FormEvent) {
+  const filteredLocations = useMemo(() => {
+    const q = locationSearchQuery.trim();
+    if (!q) return locations;
+    return locations
+      .map((loc) => ({
+        loc,
+        score: scoreBilingualLocationMatch(q, {
+          nameBn: loc.nameBn,
+          nameEn: loc.nameEn,
+          searchKeywords: loc.searchKeywords,
+          subtitle: loc.landmarkNote,
+          upazila: `${loc.upazila} ${loc.district}`,
+        }),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.loc);
+  }, [locations, locationSearchQuery]);
+
+  const driverFinancialSummaries = useMemo(() => {
+    return drivers.map((d) => {
+      const driverCompleted = rides.filter(
+        (r) => r.driverId === d.id && r.status === 'completed'
+      );
+      const totalEarned = driverCompleted.reduce((sum, r) => sum + r.fare, 0);
+      const totalCommissionPayable = driverCompleted.reduce(
+        (sum, r) =>
+          sum +
+          (typeof r.commissionAmount === 'number'
+            ? r.commissionAmount
+            : calculateCommissionAmount(
+                r.fare,
+                stats.commissionRate,
+                stats.commissionMode,
+                stats.fixedCommissionAmount
+              )),
+        0
+      );
+      const totalCommissionPaid = commissionPayments
+        .filter((cp) => cp.driverId === d.id)
+        .reduce((sum, cp) => sum + cp.amount, 0);
+      const remainingDue = Math.max(0, totalCommissionPayable - totalCommissionPaid);
+      return {
+        driver: d,
+        completedCount: driverCompleted.length,
+        totalEarned,
+        totalCommissionPayable,
+        totalCommissionPaid,
+        remainingDue,
+      };
+    });
+  }, [
+    drivers,
+    rides,
+    commissionPayments,
+    stats.commissionRate,
+    stats.commissionMode,
+    stats.fixedCommissionAmount,
+  ]);
+
+  async function handleAdminLogin(e: React.FormEvent) {
     e.preventDefault();
-    if (username.trim() === 'admin' && password === '1234') {
-      setIsAdminAuth(true);
-      setLoginError('');
-    } else {
-      setLoginError('ভুল অ্যাডমিন ইউজারনেম বা পাসওয়ার্ড (ডেমো: admin / 1234)');
+    setLoginError('');
+    const cleanUser = sanitizeText(username, 64);
+    if (!cleanUser || !password) {
+      setLoginError('অ্যাডমিন আইডি এবং পাসওয়ার্ড দিন।');
+      return;
+    }
+
+    const lock = checkAuthLockout('admin_login', cleanUser);
+    if (lock.locked) {
+      setLoginError(
+        `অতিরিক্ত ভুল প্রচেষ্টার কারণে অ্যাডমিন লগইন সাময়িকভাবে লক করা হয়েছে। ${lock.remainingSeconds} সেকেন্ড পর চেষ্টা করুন।`
+      );
+      return;
+    }
+
+    setAdminBusy(true);
+    try {
+      const ok = await verifyAdminCredentials(cleanUser, password);
+      if (!ok) {
+        const fail = recordAuthFailure('admin_login', cleanUser);
+        setLoginError(
+          fail.locked
+            ? `৫ বার ভুল প্রচেষ্টা! অ্যাডমিন লগইন ${fail.remainingSeconds} সেকেন্ডের জন্য লক হয়েছে।`
+            : `ভুল অ্যাডমিন ইউজারনেম বা পাসওয়ার্ড। (${fail.attemptsLeft} বার চেষ্টা বাকি)`
+        );
+        return;
+      }
+      clearAuthFailures('admin_login', cleanUser);
+      const token = issueAdminSessionToken();
+      onAdminAuthenticated(token);
+      setPassword('');
+    } finally {
+      setAdminBusy(false);
     }
   }
 
-  function handleDemoAdminLogin() {
-    setUsername('admin');
-    setPassword('1234');
-    setIsAdminAuth(true);
-    setLoginError('');
+  function ensureAdminSession(): boolean {
+    if (!isValidAdminSession(adminToken)) {
+      onAdminAuthenticated(null);
+      return false;
+    }
+    return true;
+  }
+
+  async function handleClaimAdminPassword(e: React.FormEvent) {
+    e.preventDefault();
+    setSetupError('');
+    if (setupPassword !== setupConfirm) {
+      setSetupError('নতুন পাসওয়ার্ড ও নিশ্চিত পাসওয়ার্ড মেলেনি।');
+      return;
+    }
+    setAdminBusy(true);
+    try {
+      const token = await claimInitialAdminPassword(setupUsername, setupPassword);
+      setSetupPassword('');
+      setSetupConfirm('');
+      onAdminAuthenticated(token);
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : 'অ্যাডমিন পাসওয়ার্ড সেট করা যায়নি।');
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  async function handleUpdateAdminPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ensureAdminSession()) return;
+    setAdminPassError('');
+    setAdminPassNotice('');
+    if (newAdminPassword.length < 6) {
+      setAdminPassError('নতুন অ্যাডমিন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+      return;
+    }
+    if (newAdminPassword !== confirmAdminPassword) {
+      setAdminPassError('নতুন পাসওয়ার্ড ও নিশ্চিত পাসওয়ার্ড মেলেনি।');
+      return;
+    }
+    try {
+      await updateAdminPasswordHash(newAdminPassword);
+      setNewAdminPassword('');
+      setConfirmAdminPassword('');
+      setAdminPassNotice('অ্যাডমিন পাসওয়ার্ড হ্যাশ নিরাপদে আপডেট হয়েছে।');
+    } catch (err) {
+      setAdminPassError(err instanceof Error ? err.message : 'পাসওয়ার্ড পরিবর্তন করা যায়নি।');
+    }
   }
 
   async function handleSaveUser(e: React.FormEvent) {
     e.preventDefault();
-    if (!userForm.name.trim() || !userForm.phone.trim()) return;
+    if (!ensureAdminSession()) return;
+    const cleanName = sanitizeText(userForm.name, 100);
+    const cleanPhone = normalizePhoneInput(sanitizeText(userForm.phone, 32));
+    if (!cleanName || !cleanPhone) return;
     if (editingUserId) {
       const patch: Partial<Pick<User, 'name' | 'phone' | 'password'>> = {
-        name: userForm.name,
-        phone: userForm.phone,
+        name: cleanName,
+        phone: cleanPhone,
       };
       if (userForm.password.trim()) {
         patch.password = userForm.password;
@@ -434,25 +781,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setEditingUserId(null);
     } else {
       if (!userForm.password.trim()) return;
-      await onCreateUser(userForm);
+      await onCreateUser({
+        name: cleanName,
+        phone: cleanPhone,
+        password: userForm.password,
+      });
     }
     setUserForm({ name: '', phone: '', password: '' });
   }
 
   async function handleSaveDriver(e: React.FormEvent) {
     e.preventDefault();
+    if (!ensureAdminSession()) return;
     setDriverFormError('');
 
-    const cleanName = driverForm.name.trim();
-    const cleanPhone = normalizePhoneInput(driverForm.phone);
-    const cleanPlate = driverForm.vehicleNumber.trim();
-    const cleanModel = driverForm.vehicleModel.trim();
-    const cleanLicense = driverForm.licenseNumber.trim();
-    const cleanSeat = driverForm.seatCapacity.trim();
-    const cleanAmbCat = driverForm.ambulanceCategory.trim();
-    const cleanHospital = driverForm.hospitalName.trim();
-    const cleanEmergencyPhone = normalizePhoneInput(driverForm.emergencyContactPhone);
-    const cleanRecovery = driverForm.recoveryAnswer.trim();
+    const cleanName = sanitizeText(driverForm.name, 100);
+    const cleanPhone = normalizePhoneInput(sanitizeText(driverForm.phone, 32));
+    const cleanPlate = sanitizeText(driverForm.vehicleNumber, 64);
+    const cleanModel = sanitizeText(driverForm.vehicleModel, 100);
+    const cleanLicense = sanitizeText(driverForm.licenseNumber, 64);
+    const cleanSeat = sanitizeText(driverForm.seatCapacity, 32);
+    const cleanAmbCat = sanitizeText(driverForm.ambulanceCategory, 64);
+    const cleanHospital = sanitizeText(driverForm.hospitalName, 120);
+    const cleanEmergencyPhone = normalizePhoneInput(
+      sanitizeText(driverForm.emergencyContactPhone, 32)
+    );
+    const cleanRecovery = sanitizeText(driverForm.recoveryAnswer, 64);
 
     if (cleanName.length < 2) {
       setDriverFormError('রাইডারের সঠিক নাম লিখুন।');
@@ -587,6 +941,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   async function handleToggleRequireApproval() {
+    if (!ensureAdminSession()) return;
     const nextValue = !requireRiderApproval;
     await onSaveFaresZones(faresZones.zones, faresZones.fares, {
       requireRiderApproval: nextValue,
@@ -599,27 +954,275 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   async function handleSaveFares() {
-    await onSaveFaresZones(faresZones.zones, faresDraft);
+    if (!ensureAdminSession()) return;
+    const sanitizedFares = faresDraft.map((f) => {
+      const baseFare = Math.max(0, Math.min(50000, Math.round(Number(f.baseFare) || 0)));
+      const minFare = Math.max(
+        0,
+        Math.min(50000, Math.round(Number(f.minFare !== undefined ? f.minFare : baseFare) || 0))
+      );
+      const adjustmentPercent = Math.max(
+        -50,
+        Math.min(200, Math.round(Number(f.adjustmentPercent || 0)))
+      );
+      const extraCharge = Math.max(0, Math.min(5000, Math.round(Number(f.extraCharge || 0))));
+      return {
+        ...f,
+        nameEn: sanitizeText(f.nameEn, 40),
+        capacity: sanitizeText(f.capacity, 40),
+        baseFare,
+        perKmRate: Math.max(0, Math.min(5000, Math.round(Number(f.perKmRate) || 0))),
+        minFare,
+        adjustmentPercent,
+        extraCharge,
+        etaMinutes: Math.max(1, Math.min(180, Math.round(Number(f.etaMinutes) || 1))),
+      };
+    });
+    const safeGlobalAdj = Math.max(-50, Math.min(200, Math.round(Number(globalAdjustmentDraft) || 0)));
+    const safePeakCharge = Math.max(0, Math.min(2000, Math.round(Number(nightPeakChargeDraft) || 0)));
+    await onSaveFaresZones(faresZones.zones, sanitizedFares, {
+      fareRoundingStep: fareRoundingStepDraft,
+      globalAdjustmentPercent: safeGlobalAdj,
+      nightPeakEnabled: nightPeakEnabledDraft,
+      nightPeakCharge: safePeakCharge,
+    });
     setFaresSavedNotice(true);
-    setTimeout(() => setFaresSavedNotice(false), 2500);
+    setTimeout(() => setFaresSavedNotice(false), 3000);
   }
 
   async function handleSaveWalletSettings(e: React.FormEvent) {
     e.preventDefault();
+    if (!ensureAdminSession()) return;
     setWalletActionError('');
     const safeRate = Math.min(50, Math.max(0, Number(commissionRateDraft) || 0));
+    const safeFixed = Math.min(5000, Math.max(0, Math.round(Number(fixedCommissionDraft) || 0)));
     const safeThreshold = Math.min(0, Math.max(-2000, Number(minThresholdDraft) || 0));
     await onSaveFaresZones(faresZones.zones, faresZones.fares, {
+      commissionMode: commissionModeDraft,
       commissionRate: safeRate,
+      fixedCommissionAmount: safeFixed,
       minWalletThreshold: safeThreshold,
-      adminBkashNumber: adminBkashDraft.trim() || DEFAULT_ADMIN_BKASH,
-      adminNagadNumber: adminNagadDraft.trim() || DEFAULT_ADMIN_NAGAD,
+      adminBkashNumber: sanitizeText(adminBkashDraft, 32) || DEFAULT_ADMIN_BKASH,
+      adminNagadNumber: sanitizeText(adminNagadDraft, 32) || DEFAULT_ADMIN_NAGAD,
     });
     setWalletSettingsSavedNotice(true);
     setTimeout(() => setWalletSettingsSavedNotice(false), 2500);
   }
 
+  async function handleSubmitCommissionPayment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ensureAdminSession() || !payCommissionDriver) return;
+    setWalletActionError('');
+    const amt = Math.round(Number(payCommissionAmount));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setWalletActionError('সঠিক কমিশন পেমেন্ট পরিমাণ লিখুন।');
+      return;
+    }
+    setPayCommissionBusy(true);
+    try {
+      await onRecordCommissionPayment({
+        driver: payCommissionDriver,
+        amount: amt,
+        method: payCommissionMethod,
+        note: sanitizeText(payCommissionNote, 160),
+      });
+      showExportToast(
+        `${payCommissionDriver.name}-এর ৳${amt} কমিশন পেমেন্ট সফলভাবে রেকর্ড হয়েছে।`
+      );
+      setPayCommissionDriver(null);
+      setPayCommissionAmount('');
+      setPayCommissionNote('');
+    } catch (err) {
+      setWalletActionError(
+        err instanceof Error ? err.message : 'কমিশন পেমেন্ট রেকর্ড করা যায়নি।'
+      );
+    } finally {
+      setPayCommissionBusy(false);
+    }
+  }
+
+  async function handleFillLocationGps() {
+    if (locationGpsBusy) return;
+    setLocationFormError('');
+    setLocationGpsBusy(true);
+    try {
+      const coords = await detectBrowserGps();
+      setLocationForm((prev) => ({
+        ...prev,
+        lat: String(coords.lat),
+        lng: String(coords.lng),
+      }));
+    } catch (err) {
+      setLocationFormError(
+        err instanceof Error ? err.message : 'বর্তমান GPS অবস্থান পাওয়া যায়নি।'
+      );
+    } finally {
+      setLocationGpsBusy(false);
+    }
+  }
+
+  async function handleSaveCustomLocation(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ensureAdminSession() || locationSaving) return;
+    setLocationFormError('');
+    const cleanNameBn = sanitizeText(locationForm.nameBn, 100);
+    if (cleanNameBn.length < 2) {
+      setLocationFormError('এলাকা বা স্ট্যান্ডের বাংলা নাম লিখুন।');
+      return;
+    }
+
+    const parsedLat = locationForm.lat.trim() ? Number(locationForm.lat.trim()) : undefined;
+    const parsedLng = locationForm.lng.trim() ? Number(locationForm.lng.trim()) : undefined;
+    if (
+      (parsedLat !== undefined && (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90)) ||
+      (parsedLng !== undefined && (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180))
+    ) {
+      setLocationFormError('অক্ষাংশ (-90 থেকে 90) এবং দ্রাঘিমাংশ (-180 থেকে 180) সঠিক হতে হবে।');
+      return;
+    }
+
+    setLocationSaving(true);
+    try {
+      await onCreateLocation({
+        nameBn: cleanNameBn,
+        nameEn: sanitizeText(locationForm.nameEn, 100),
+        searchKeywords: sanitizeText(locationForm.searchKeywords, 300),
+        upazila: sanitizeText(locationForm.upazila, 64) || 'নড়াইল সদর',
+        district: sanitizeText(locationForm.district, 64) || 'নড়াইল',
+        lat: parsedLat,
+        lng: parsedLng,
+        landmarkNote: sanitizeText(locationForm.landmarkNote, 160),
+        active: locationForm.active,
+      });
+      showExportToast(`নতুন লোকেশন "${cleanNameBn}" যোগ করা হয়েছে এবং সার্চে যুক্ত হয়েছে!`);
+      setLocationForm({
+        nameBn: '',
+        nameEn: '',
+        searchKeywords: '',
+        upazila: 'নড়াইল সদর',
+        district: 'নড়াইল',
+        lat: '',
+        lng: '',
+        landmarkNote: '',
+        active: true,
+      });
+    } catch (err) {
+      setLocationFormError(err instanceof Error ? err.message : 'লোকেশন সংরক্ষণ করা যায়নি।');
+    } finally {
+      setLocationSaving(false);
+    }
+  }
+
+  function openEditLocationModal(loc: CustomLocation) {
+    setLocationListError('');
+    setEditLocationError('');
+    setEditingLocationId(loc.id);
+    setEditLocationForm({
+      nameBn: loc.nameBn,
+      nameEn: loc.nameEn || '',
+      searchKeywords: loc.searchKeywords || '',
+      upazila: loc.upazila || 'নড়াইল সদর',
+      district: loc.district || 'নড়াইল',
+      lat: typeof loc.lat === 'number' ? String(loc.lat) : '',
+      lng: typeof loc.lng === 'number' ? String(loc.lng) : '',
+      landmarkNote: loc.landmarkNote || '',
+      active: loc.active,
+    });
+  }
+
+  async function handleFillEditLocationGps() {
+    if (editLocationGpsBusy) return;
+    setEditLocationError('');
+    setEditLocationGpsBusy(true);
+    try {
+      const coords = await detectBrowserGps();
+      setEditLocationForm((prev) => ({
+        ...prev,
+        lat: String(coords.lat),
+        lng: String(coords.lng),
+      }));
+    } catch (err) {
+      setEditLocationError(
+        err instanceof Error ? err.message : 'বর্তমান GPS অবস্থান পাওয়া যায়নি।'
+      );
+    } finally {
+      setEditLocationGpsBusy(false);
+    }
+  }
+
+  async function handleUpdateLocationSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ensureAdminSession() || !editingLocationId || editLocationSaving) return;
+    setEditLocationError('');
+    const cleanNameBn = sanitizeText(editLocationForm.nameBn, 100);
+    if (cleanNameBn.length < 2) {
+      setEditLocationError('এলাকা বা স্ট্যান্ডের বাংলা নাম কমপক্ষে ২ অক্ষরের হতে হবে।');
+      return;
+    }
+
+    const parsedLat = editLocationForm.lat.trim() ? Number(editLocationForm.lat.trim()) : undefined;
+    const parsedLng = editLocationForm.lng.trim() ? Number(editLocationForm.lng.trim()) : undefined;
+    if (
+      (parsedLat !== undefined && (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90)) ||
+      (parsedLng !== undefined && (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180))
+    ) {
+      setEditLocationError('অক্ষাংশ (-90 থেকে 90) এবং দ্রাঘিমাংশ (-180 থেকে 180) সঠিক হতে হবে।');
+      return;
+    }
+
+    setEditLocationSaving(true);
+    try {
+      await onUpdateLocation(editingLocationId, {
+        nameBn: cleanNameBn,
+        nameEn: sanitizeText(editLocationForm.nameEn, 100),
+        searchKeywords: sanitizeText(editLocationForm.searchKeywords, 300),
+        upazila: sanitizeText(editLocationForm.upazila, 64) || 'নড়াইল সদর',
+        district: sanitizeText(editLocationForm.district, 64) || 'নড়াইল',
+        lat: parsedLat,
+        lng: parsedLng,
+        landmarkNote: sanitizeText(editLocationForm.landmarkNote, 160),
+        active: editLocationForm.active,
+      });
+      setEditingLocationId(null);
+      showExportToast(`লোকেশন "${cleanNameBn}" সফলভাবে আপডেট হয়েছে।`);
+    } catch (err) {
+      setEditLocationError(err instanceof Error ? err.message : 'লোকেশন আপডেট করা যায়নি।');
+    } finally {
+      setEditLocationSaving(false);
+    }
+  }
+
+  async function handleToggleLocationActive(loc: CustomLocation) {
+    if (!ensureAdminSession()) return;
+    setLocationListError('');
+    try {
+      await onUpdateLocation(loc.id, { active: !loc.active });
+      showExportToast(
+        !loc.active
+          ? `"${loc.nameBn}" সার্চ সাজেশনে চালু করা হয়েছে।`
+          : `"${loc.nameBn}" সার্চ সাজেশন থেকে বন্ধ করা হয়েছে।`
+      );
+    } catch (err) {
+      setLocationListError(err instanceof Error ? err.message : 'অবস্থা পরিবর্তন করা যায়নি।');
+    }
+  }
+
+  async function handleDeleteCustomLocation(loc: CustomLocation) {
+    if (!ensureAdminSession()) return;
+    setLocationListError('');
+    try {
+      await onDeleteLocation(loc.id);
+      if (editingLocationId === loc.id) {
+        setEditingLocationId(null);
+      }
+      showExportToast(`লোকেশন "${loc.nameBn}" মুছে ফেলা হয়েছে।`);
+    } catch (err) {
+      setLocationListError(err instanceof Error ? err.message : 'লোকেশন মুছে ফেলা যায়নি।');
+    }
+  }
+
   async function handleReviewTopUp(topupId: string, decision: 'approved' | 'rejected') {
+    if (!ensureAdminSession()) return;
     setWalletActionError('');
     setTopUpBusyId(topupId);
     try {
@@ -638,13 +1241,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   async function handleAddZone(e: React.FormEvent) {
     e.preventDefault();
-    if (!newZoneBn.trim()) return;
-    const rawPts = newZonePointsInput
+    if (!ensureAdminSession()) return;
+    const cleanZoneBn = sanitizeText(newZoneBn, 80);
+    const cleanZoneEn = sanitizeText(newZoneEn, 80);
+    if (!cleanZoneBn) return;
+    const rawPts = sanitizeText(newZonePointsInput, 400)
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => sanitizeText(s, 80))
       .filter(Boolean);
     const pointNames =
-      rawPts.length >= 2 ? rawPts : [`${newZoneBn.trim()} বাজার`, `${newZoneBn.trim()} মোড়`, `${newZoneBn.trim()} স্টেশন`];
+      rawPts.length >= 2 ? rawPts : [`${cleanZoneBn} বাজার`, `${cleanZoneBn} মোড়`, `${cleanZoneBn} স্টেশন`];
 
     const coords = [
       { x: 48, y: 48 },
@@ -656,8 +1262,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
     const newZone: Zone = {
       id: `zone_${Date.now()}`,
-      nameBn: newZoneBn.trim(),
-      nameEn: newZoneEn.trim() || newZoneBn.trim(),
+      nameBn: cleanZoneBn,
+      nameEn: cleanZoneEn || cleanZoneBn,
       upazila: newZoneUpazila,
       active: true,
       points: pointNames.slice(0, 6).map((ptName, idx) => ({
@@ -676,6 +1282,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   async function handleToggleZone(zoneId: string) {
+    if (!ensureAdminSession()) return;
     const nextZones = faresZones.zones.map((z) =>
       z.id === zoneId ? { ...z, active: !z.active } : z
     );
@@ -683,6 +1290,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   async function handleDeleteZone(zoneId: string) {
+    if (!ensureAdminSession()) return;
     if (faresZones.zones.length <= 1) return;
     const nextZones = faresZones.zones.filter((z) => z.id !== zoneId);
     await onSaveFaresZones(nextZones, faresZones.fares);
@@ -697,7 +1305,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return new Date().toISOString().slice(0, 10);
   }
 
+  function redactUsersForExport(list: User[]) {
+    return list.map(({ recoveryPinHash: _rp, ...rest }) => ({
+      ...rest,
+      password: '[PROTECTED]',
+    }));
+  }
+
+  function redactDriversForExport(list: Driver[]) {
+    return list.map(({ recoveryPinHash: _rp, ...rest }) => ({
+      ...rest,
+      password: '[PROTECTED]',
+    }));
+  }
+
   function handleDownloadPassengersCsv() {
+    if (!ensureAdminSession()) return;
     downloadCsvFile(
       `goti-ride-passengers-${dateStamp()}.csv`,
       ['ID', 'Name', 'Phone', 'PasswordStatus', 'Status', 'CreatedAt'],
@@ -705,7 +1328,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         u.id,
         u.name,
         u.phone,
-        isHashedPassword(u.password) ? 'Protected' : u.password,
+        isHashedPassword(u.password) ? 'Protected' : 'Migrating',
         u.status,
         new Date(u.createdAt).toISOString(),
       ])
@@ -714,6 +1337,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   function handleDownloadDriversCsv() {
+    if (!ensureAdminSession()) return;
     downloadCsvFile(
       `goti-ride-drivers-${dateStamp()}.csv`,
       [
@@ -737,7 +1361,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         d.id,
         d.name,
         d.phone,
-        isHashedPassword(d.password) ? 'Protected' : d.password,
+        isHashedPassword(d.password) ? 'Protected' : 'Migrating',
         d.vehicleType,
         d.vehicleNumber,
         d.vehicleModel || '',
@@ -755,6 +1379,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   function handleDownloadRidesCsv(list: Ride[] = rides) {
+    if (!ensureAdminSession()) return;
     downloadCsvFile(
       `goti-ride-trips-${dateStamp()}.csv`,
       [
@@ -798,20 +1423,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   function handleDownloadFullBackup() {
+    if (!ensureAdminSession()) return;
     downloadJsonFile(`goti-ride-full-backup-${dateStamp()}.json`, {
       exportedAt: new Date().toISOString(),
       appName: 'গতি রাইড (Goti Ride)',
       summary: stats,
-      users,
-      drivers,
+      users: redactUsersForExport(users),
+      drivers: redactDriversForExport(drivers),
       faresZones,
+      locations,
       rides,
       walletTopUps,
+      commissionPayments,
     });
     showExportToast('সম্পূর্ণ ডাটাবেস ব্যাকআপ JSON ডাউনলোড হয়েছে।');
   }
 
   async function handleDownloadAllFilesZip() {
+    if (!ensureAdminSession()) return;
     if (zipProgress) return;
     setZipProgress({ percent: 5, stage: 'প্রস্তুত করা হচ্ছে...' });
     try {
@@ -835,6 +1464,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   function handleDownloadPublishBundle() {
+    if (!ensureAdminSession()) return;
     downloadJsonFile(`goti-ride-publish-config-${dateStamp()}.json`, {
       appInfo: {
         name: 'Goti Ride',
@@ -863,6 +1493,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   function handleDownloadAssetLinks() {
+    if (!ensureAdminSession()) return;
     const assetLinks = [
       {
         relation: ['delegate_permission/common.handle_all_urls'],
@@ -882,6 +1513,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   async function handleDownloadAsset(urlPath: string, filename: string) {
+    if (!ensureAdminSession()) return;
     try {
       await downloadPublicAsset(urlPath, filename);
       showExportToast(`${filename} ডাউনলোড হয়েছে।`);
@@ -908,8 +1540,99 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   }
 
-  // --- Admin Login Gate ---
+  // --- Admin Login / First-Run Claim Gate ---
   if (!isAdminAuth) {
+    const adminPasswordReady = isAdminPasswordConfigured();
+    if (!adminPasswordReady) {
+      return (
+        <div className="max-w-md mx-auto my-8 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <div className="flex items-center gap-3 mb-5">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                প্রথমবার অ্যাডমিন পাসওয়ার্ড সেটআপ
+              </h2>
+              <p className="text-xs text-slate-500">
+                First-Run Admin Setup · কোনো ডিফল্ট দুর্বল পাসওয়ার্ড নেই
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleClaimAdminPassword} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                অ্যাডমিন আইডি · Username
+              </label>
+              <input
+                type="text"
+                required
+                value={setupUsername}
+                onChange={(e) => setSetupUsername(e.target.value)}
+                placeholder={getExpectedAdminUsername()}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                শক্তিশালী অ্যাডমিন পাসওয়ার্ড · New Admin Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={setupPassword}
+                  onChange={(e) => setSetupPassword(e.target.value)}
+                  placeholder="কমপক্ষে ৬ অক্ষরের শক্তিশালী পাসওয়ার্ড"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                পাসওয়ার্ড নিশ্চিত করুন · Confirm Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={setupConfirm}
+                  onChange={(e) => setSetupConfirm(e.target.value)}
+                  placeholder="পুনরায় পাসওয়ার্ড লিখুন"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            </div>
+
+            {setupError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {setupError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={adminBusy}
+              className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-semibold text-sm transition-colors cursor-pointer"
+            >
+              {adminBusy ? 'সংরক্ষণ হচ্ছে...' : 'অ্যাডমিন পাসওয়ার্ড সেট ও প্রবেশ করুন'}
+            </button>
+          </form>
+
+          <div className="mt-4 pt-4 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
+            নিরাপত্তার জন্য এই পাসওয়ার্ড সল্টেড SHA-256 হ্যাশ হিসেবে সংরক্ষিত হবে। Netlify প্রোডাকশনে <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> এনভায়রনমেন্ট ভেরিয়েবল সেট করাও সমর্থিত।
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="max-w-md mx-auto my-8 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
         <div className="flex items-center gap-3 mb-6">
@@ -932,7 +1655,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="admin"
+              placeholder={getExpectedAdminUsername()}
               className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
@@ -948,7 +1671,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="1234"
+                placeholder="অ্যাডমিন পাসওয়ার্ড লিখুন"
                 className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -962,20 +1685,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
           <button
             type="submit"
-            className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm transition-colors cursor-pointer"
+            disabled={adminBusy}
+            className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-semibold text-sm transition-colors cursor-pointer"
           >
-            লগইন করুন · Sign In
+            {adminBusy ? 'যাচাই করা হচ্ছে...' : 'লগইন করুন · Sign In'}
           </button>
         </form>
 
-        <div className="mt-4 pt-4 border-t border-slate-100">
-          <button
-            type="button"
-            onClick={handleDemoAdminLogin}
-            className="w-full h-11 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-xs transition-colors cursor-pointer"
-          >
-            ডেমো অ্যাডমিন লগইন · Demo Admin Login (admin / 1234)
-          </button>
+        <div className="mt-4 pt-4 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
+          সুরক্ষিত অ্যাডমিন প্যানেল: ৫ বার ভুল পাসওয়ার্ড দিলে ব্রুট-ফোর্স সুরক্ষায় লগইন ৩ মিনিটের জন্য লক হবে।
         </div>
       </div>
     );
@@ -1055,7 +1773,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
           <button
             type="button"
-            onClick={() => setIsAdminAuth(false)}
+            onClick={() => {
+              revokeAdminSession();
+              onAdminAuthenticated(null);
+            }}
             className="h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -1157,7 +1878,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             ৳{stats.totalCommission}
           </div>
           <div className="text-[10px] text-amber-800 font-mono-nums mt-0.5 font-semibold">
-            হার: {stats.commissionRate}% · টপ-আপ: {stats.pendingTopUpsCount}
+            {stats.commissionMode === 'fixed'
+              ? `নির্দিষ্ট: ৳${stats.fixedCommissionAmount}/ট্রিপ`
+              : `হার: ${stats.commissionRate}%`}{' '}
+            · পরিশোধিত: ৳{stats.totalCommissionSettled}
           </div>
         </button>
       </section>
@@ -1166,27 +1890,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       <nav className="px-5 py-2.5 border-b border-slate-200 flex gap-1.5 overflow-x-auto no-scrollbar bg-slate-50/50">
         {(
           [
-            { id: 'rides', label: 'লাইভ মনিটর · Rides', icon: Activity },
-            { id: 'passengers', label: 'যাত্রী · Passengers', icon: Users },
+            { id: 'rides', label: 'লাইভ মনিটর', icon: Activity },
+            { id: 'passengers', label: 'যাত্রী ব্যবস্থাপনা', icon: Users },
             {
               id: 'drivers',
               label:
                 stats.pendingDrivers > 0
-                  ? `রাইডার · Drivers (${stats.pendingDrivers} অপেক্ষমাণ)`
-                  : 'রাইডার · Drivers',
+                  ? `রাইডার (${stats.pendingDrivers} অপেক্ষমাণ)`
+                  : 'রাইডার ব্যবস্থাপনা',
               icon: Car,
             },
-            { id: 'fares', label: 'গাড়ি ও ভাড়া · Fares', icon: CheckCircle2 },
+            { id: 'fares', label: 'ভাড়া সেটিংস', icon: CheckCircle2 },
             {
               id: 'wallet',
               label:
                 stats.pendingTopUpsCount > 0
-                  ? `ওয়ালেট ও কমিশন (${stats.pendingTopUpsCount})`
-                  : 'ওয়ালেট ও কমিশন · Wallet',
+                  ? `কমিশন ও ওয়ালেট (${stats.pendingTopUpsCount})`
+                  : 'কমিশন ও ওয়ালেট',
               icon: Wallet,
             },
-            { id: 'zones', label: `সার্ভিস জোন (${faresZones.zones.length}) · Zones`, icon: MapPin },
-            { id: 'publish', label: 'ডাউনলোড ও পাবলিশ · Export & Publish', icon: Rocket },
+            {
+              id: 'locations',
+              label: `লোকেশন ম্যানেজমেন্ট (${locations.length})`,
+              icon: LocateFixed,
+            },
+            { id: 'zones', label: `সার্ভিস জোন (${faresZones.zones.length})`, icon: MapPin },
+            { id: 'publish', label: 'ডাউনলোড ও পাবলিশ', icon: Rocket },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -1246,6 +1975,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 {(
                   [
                     { id: 'all', label: 'সব' },
+                    { id: 'pending', label: 'অপেক্ষমাণ' },
                     { id: 'ongoing', label: 'চলমান' },
                     { id: 'emergency', label: 'জরুরি এ্যাম্বুলেন্স' },
                     { id: 'completed', label: 'সম্পন্ন' },
@@ -1270,16 +2000,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                <div className="relative flex-1 sm:w-56">
+                <div className="relative flex-1 sm:w-64">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="যাত্রী, রাইডার বা জোন খুঁজুন..."
+                    placeholder="মোবাইল, যাত্রী, রাইডার, প্লেট বা স্থান..."
                     className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
+                <div className="relative">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="date"
+                    value={rideDateFilter}
+                    onChange={(e) => setRideDateFilter(e.target.value)}
+                    aria-label="তারিখ অনুযায়ী ফিল্টার"
+                    className="h-10 pl-8 pr-2 rounded-xl border border-slate-200 text-xs font-mono-nums text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+                {(rideDateFilter || searchQuery) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRideDateFilter('');
+                      setSearchQuery('');
+                    }}
+                    className="h-10 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer"
+                  >
+                    পরিষ্কার
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleDownloadRidesCsv(filteredRides)}
@@ -1306,12 +2058,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                    <th className="py-3 px-3.5 font-semibold">যাত্রী · Passenger</th>
-                    <th className="py-3 px-3.5 font-semibold">রুট · Route</th>
-                    <th className="py-3 px-3.5 font-semibold">গাড়ি · Vehicle</th>
-                    <th className="py-3 px-3.5 font-semibold">রাইডার · Driver</th>
-                    <th className="py-3 px-3.5 font-semibold text-right">ভাড়া · Fare</th>
-                    <th className="py-3 px-3.5 font-semibold">অবস্থা · Status</th>
+                    <th className="py-3 px-3.5 font-semibold">যাত্রী ও মোবাইল</th>
+                    <th className="py-3 px-3.5 font-semibold">পিকআপ, গন্তব্য ও সময়</th>
+                    <th className="py-3 px-3.5 font-semibold">গাড়ি ও পেমেন্ট</th>
+                    <th className="py-3 px-3.5 font-semibold">নির্ধারিত রাইডার</th>
+                    <th className="py-3 px-3.5 font-semibold text-right">ভাড়া ও কমিশন</th>
+                    <th className="py-3 px-3.5 font-semibold">অবস্থা</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1329,6 +2081,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       const isActiveUrgent =
                         isUrgent &&
                         ['searching', 'accepted', 'arrived', 'on_trip'].includes(r.status);
+                      const statusBn =
+                        r.status === 'searching'
+                          ? 'অপেক্ষমাণ'
+                          : r.status === 'accepted' ||
+                              r.status === 'arrived' ||
+                              r.status === 'on_trip'
+                            ? 'চলমান'
+                            : r.status === 'completed'
+                              ? 'সম্পন্ন'
+                              : 'বাতিল';
+                      const tripComm =
+                        typeof r.commissionAmount === 'number'
+                          ? r.commissionAmount
+                          : calculateCommissionAmount(
+                              r.fare,
+                              stats.commissionRate,
+                              stats.commissionMode,
+                              stats.fixedCommissionAmount
+                            );
                       return (
                         <tr
                           key={r.id}
@@ -1349,7 +2120,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               {r.pickup} → {r.dropoff}
                             </div>
                             <div className="text-[11px] text-slate-500 font-mono-nums">
-                              {r.zone} · {r.distanceKm.toFixed(1)} km
+                              {r.zone} · {r.distanceKm.toFixed(1)} কিমি
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono-nums mt-0.5">
+                              {new Date(r.createdAt).toLocaleDateString('bn-BD', {
+                                day: 'numeric',
+                                month: 'short',
+                                year: 'numeric',
+                              })}{' '}
+                              ·{' '}
+                              {new Date(r.createdAt).toLocaleTimeString('bn-BD', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
                             </div>
                           </td>
                           <td className="py-3 px-3.5">
@@ -1362,7 +2145,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               )}
                             </div>
                             <div className="text-[11px] text-slate-500">
-                              {r.paymentMethod}
+                              {r.paymentMethod === 'Cash'
+                                ? 'ক্যাশ'
+                                : r.paymentMethod === 'bKash'
+                                  ? 'বিকাশ'
+                                  : 'নগদ'}
                               {r.transactionId ? ` · ${r.transactionId}` : ''}
                             </div>
                           </td>
@@ -1371,7 +2158,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <>
                                 <div className="font-medium text-slate-800">{r.driverName}</div>
                                 <div className="text-[11px] text-slate-500 font-mono-nums">
-                                  {r.driverVehicleNumber}
+                                  {r.driverPhone || '—'}
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-mono-nums">
+                                  {r.driverVehicleNumber || '—'}
                                 </div>
                               </>
                             ) : (
@@ -1382,10 +2172,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <div className="font-bold text-emerald-700">৳{r.fare}</div>
                             {r.status === 'completed' && (
                               <div className="text-[10px] text-amber-700 font-semibold">
-                                কমিশন: ৳
-                                {typeof r.commissionAmount === 'number'
-                                  ? r.commissionAmount
-                                  : calculateCommissionAmount(r.fare, stats.commissionRate)}
+                                কমিশন: ৳{tripComm}
                               </div>
                             )}
                           </td>
@@ -1398,10 +2185,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     ? 'text-rose-600'
                                     : isActiveUrgent
                                       ? 'text-rose-700 font-bold'
-                                      : 'text-amber-700'
+                                      : r.status === 'searching'
+                                        ? 'text-amber-700'
+                                        : 'text-blue-700'
                               }`}
                             >
-                              {r.status}
+                              {statusBn}
                             </span>
                             {r.ratingByPassenger && (
                               <div className="inline-flex items-center gap-0.5 text-[10px] text-amber-600 font-bold ml-1.5">
@@ -1465,7 +2254,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   required={!editingUserId}
                   value={userForm.password}
                   onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-                  placeholder={editingUserId ? 'অপরিবর্তিত রাখতে ফাঁকা রাখুন' : '1234'}
+                  placeholder={editingUserId ? 'অপরিবর্তিত রাখতে ফাঁকা রাখুন' : 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড'}
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
                 />
               </div>
@@ -1509,7 +2298,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      downloadJsonFile(`goti-ride-passengers-${dateStamp()}.json`, users);
+                      if (!ensureAdminSession()) return;
+                      downloadJsonFile(
+                        `goti-ride-passengers-${dateStamp()}.json`,
+                        redactUsersForExport(users)
+                      );
                       showExportToast('যাত্রী তালিকা JSON ডাউনলোড হয়েছে।');
                     }}
                     className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
@@ -1691,7 +2484,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       required={!editingDriverId}
                       value={driverForm.password}
                       onChange={(e) => setDriverForm({ ...driverForm, password: e.target.value })}
-                      placeholder={editingDriverId ? 'ফাঁকা রাখলে আগেরটি থাকবে' : '1234'}
+                      placeholder={editingDriverId ? 'ফাঁকা রাখলে আগেরটি থাকবে' : 'কমপক্ষে ৪ অক্ষর'}
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
                     />
                   </div>
@@ -1706,7 +2499,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       onChange={(e) =>
                         setDriverForm({ ...driverForm, recoveryAnswer: e.target.value })
                       }
-                      placeholder={editingDriverId ? 'ঐচ্ছিক' : '1234'}
+                      placeholder={editingDriverId ? 'ঐচ্ছিক' : 'কমপক্ষে ৪ অক্ষর'}
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
                     />
                   </div>
@@ -1987,7 +2780,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        downloadJsonFile(`goti-ride-drivers-${dateStamp()}.json`, drivers);
+                        if (!ensureAdminSession()) return;
+                        downloadJsonFile(
+                          `goti-ride-drivers-${dateStamp()}.json`,
+                          redactDriversForExport(drivers)
+                        );
                         showExportToast('রাইডার তালিকা JSON ডাউনলোড হয়েছে।');
                       }}
                       className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
@@ -2431,35 +3228,176 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
         {/* 4. VEHICLE & FARE SETTINGS */}
         {tab === 'fares' && (
-          <div className="space-y-4">
+          <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  গাড়ি ও ভাড়া নির্ধারণ · Vehicle & Fare Settings
+                  ভাড়া সেটিংস ও ডাইনামিক প্রাইসিং · Fare Management
                 </h3>
                 <p className="text-xs text-slate-500">
-                  ৫টি গাড়ির বেস ভাড়া (৳) এবং প্রতি কিলোমিটার ভাড়া (৳/km) পরিবর্তন করুন।
+                  বেস ভাড়া, প্রতি কিমি হার, সর্বনিম্ন ভাড়া ও উৎসব/পিক আওয়ার হার সমন্বয় করুন। সংরক্ষণের সাথে সাথে নতুন বুকিংয়ে কার্যকর হবে।
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleSaveFares}
-                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Save className="w-4 h-4" />
-                ভাড়া সংরক্ষণ করুন · Save Fares
+                <span>ভাড়া সেটিংস সংরক্ষণ করুন</span>
               </button>
             </div>
 
             {faresSavedNotice && (
               <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
-                ভাড়ার তালিকা সফলভাবে সংরক্ষণ করা হয়েছে এবং সব পোর্টালে লাইভ আপডেট হয়েছে।
+                নতুন ভাড়া সেটিংস সফলভাবে সংরক্ষিত হয়েছে! এখন থেকে সব নতুন রাইড বুকিংয়ে এই হার কার্যকর হবে (পূর্বের বুক করা/সম্পন্ন রাইডের ভাড়া অপরিবর্তিত থাকবে)।
               </div>
             )}
 
+            {/* Global Dynamic Pricing & Rounding Card */}
+            <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/50 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-extrabold text-emerald-950">
+                    সার্বিক ভাড়া সমন্বয় ও রাউন্ডিং নীতি · Global Pricing Controls
+                  </h4>
+                  <p className="text-[11px] text-emerald-800">
+                    সব গাড়ির ওপর একসাথে উৎসব ছাড়/বৃদ্ধি, রাতের/পিক চার্জ এবং টাকার রাউন্ডিং নির্ধারণ করুন
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* Rounding Step */}
+                <div className="p-3 rounded-xl bg-white border border-emerald-200/80 space-y-1.5">
+                  <label className="block text-[11px] font-bold text-slate-700">
+                    ভাড়া রাউন্ডিং (৳)
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { step: 1, label: 'সঠিক ৳১' },
+                        { step: 5, label: 'নিকটতম ৳৫' },
+                        { step: 10, label: 'নিকটতম ৳১০' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.step}
+                        type="button"
+                        onClick={() => setFareRoundingStepDraft(opt.step)}
+                        className={`h-8 px-2 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                          fareRoundingStepDraft === opt.step
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Global Surge / Discount % */}
+                <div className="p-3 rounded-xl bg-white border border-emerald-200/80 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-bold text-slate-700">
+                      উৎসব / বিশেষ ছাড় বা হার সমন্বয় (%)
+                    </label>
+                    <span
+                      className={`text-[11px] font-mono-nums font-extrabold ${
+                        globalAdjustmentDraft < 0
+                          ? 'text-emerald-700'
+                          : globalAdjustmentDraft > 0
+                            ? 'text-amber-700'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {globalAdjustmentDraft > 0
+                        ? `+${globalAdjustmentDraft}%`
+                        : `${globalAdjustmentDraft}%`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={-50}
+                      max={200}
+                      value={globalAdjustmentDraft}
+                      onChange={(e) =>
+                        setGlobalAdjustmentDraft(
+                          Math.max(-50, Math.min(200, Math.round(Number(e.target.value) || 0)))
+                        )
+                      }
+                      className="w-20 h-8 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono-nums font-bold"
+                    />
+                    <div className="flex gap-1 flex-wrap">
+                      {[-10, 0, 15, 25].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setGlobalAdjustmentDraft(preset)}
+                          className={`px-2 h-8 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                            globalAdjustmentDraft === preset
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {preset > 0 ? `+${preset}%` : preset === 0 ? 'স্বাভাবিক' : `${preset}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Night / Peak Charge */}
+                <div className="p-3 rounded-xl bg-white border border-emerald-200/80 space-y-1.5">
+                  <label className="flex items-center justify-between text-[11px] font-bold text-slate-700 cursor-pointer">
+                    <span>পিক / রাতের অতিরিক্ত চার্জ (৳)</span>
+                    <input
+                      type="checkbox"
+                      checked={nightPeakEnabledDraft}
+                      onChange={(e) => setNightPeakEnabledDraft(e.target.checked)}
+                      className="w-4 h-4 rounded accent-emerald-600"
+                    />
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={2000}
+                      disabled={!nightPeakEnabledDraft}
+                      value={nightPeakChargeDraft}
+                      onChange={(e) =>
+                        setNightPeakChargeDraft(
+                          Math.max(0, Math.min(2000, Math.round(Number(e.target.value) || 0)))
+                        )
+                      }
+                      className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 disabled:opacity-50 text-xs font-mono-nums font-bold"
+                      placeholder="যেমন: ২০"
+                    />
+                    <span className="text-[11px] font-semibold text-slate-500 shrink-0">
+                      {nightPeakEnabledDraft ? 'চালু' : 'বন্ধ'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Per-Vehicle Fare Cards */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {faresDraft.map((fare, idx) => {
-                const sample5Km = Math.round(fare.baseFare + 5 * fare.perKmRate);
+                const previewOptions = {
+                  fareRoundingStep: fareRoundingStepDraft,
+                  globalAdjustmentPercent: globalAdjustmentDraft,
+                  nightPeakEnabled: nightPeakEnabledDraft,
+                  nightPeakCharge: nightPeakChargeDraft,
+                };
+                const sample5Km = calculateFareBreakdown(fare, 5, previewOptions).finalFare;
+                const sample10Km = calculateFareBreakdown(fare, 10, previewOptions).finalFare;
+                const minFareVal = fare.minFare !== undefined ? fare.minFare : fare.baseFare;
+                const vehicleAdjVal = fare.adjustmentPercent ?? 0;
+                const vehicleExtraVal = fare.extraCharge ?? 0;
+
                 return (
                   <div
                     key={fare.vehicleType}
@@ -2475,9 +3413,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <div className="text-[11px] text-slate-500">{fare.nameEn}</div>
                         </div>
                       </div>
-                      <span className="text-[11px] font-mono-nums font-semibold text-emerald-700">
-                        ৫ কিমি: ৳{sample5Km}
-                      </span>
+                      <div className="text-right font-mono-nums">
+                        <div className="text-[11px] font-bold text-emerald-700">
+                          ৫ কিমি: ৳{sample5Km}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          ১০ কিমি: ৳{sample10Km}
+                        </div>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2.5">
@@ -2488,35 +3431,100 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <input
                           type="number"
                           min={0}
+                          max={50000}
                           value={fare.baseFare}
                           onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value) || 0);
+                            const val = Math.max(0, Math.min(50000, Number(e.target.value) || 0));
                             setFaresDraft((prev) =>
                               prev.map((item, i) => (i === idx ? { ...item, baseFare: val } : item))
                             );
                           }}
-                          className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
+                          className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          প্রতি কিমি (৳/km)
+                          প্রতি কিমি (৳/কিমি)
                         </label>
                         <input
                           type="number"
                           min={0}
+                          max={5000}
                           value={fare.perKmRate}
                           onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value) || 0);
+                            const val = Math.max(0, Math.min(5000, Number(e.target.value) || 0));
                             setFaresDraft((prev) =>
                               prev.map((item, i) =>
                                 i === idx ? { ...item, perKmRate: val } : item
                               )
                             );
                           }}
-                          className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
+                          className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
                         />
                       </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          সর্বনিম্ন ভাড়া (৳)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={50000}
+                          value={minFareVal}
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.min(50000, Number(e.target.value) || 0));
+                            setFaresDraft((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, minFare: val } : item))
+                            );
+                          }}
+                          className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          গাড়ির হার সমন্বয় (%)
+                        </label>
+                        <input
+                          type="number"
+                          min={-50}
+                          max={200}
+                          value={vehicleAdjVal}
+                          onChange={(e) => {
+                            const val = Math.max(
+                              -50,
+                              Math.min(200, Math.round(Number(e.target.value) || 0))
+                            );
+                            setFaresDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, adjustmentPercent: val } : item
+                              )
+                            );
+                          }}
+                          className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        গাড়ির অতিরিক্ত / অপেক্ষা চার্জ (৳, ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={5000}
+                        value={vehicleExtraVal}
+                        onChange={(e) => {
+                          const val = Math.max(0, Math.min(5000, Number(e.target.value) || 0));
+                          setFaresDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, extraCharge: val } : item
+                            )
+                          );
+                        }}
+                        className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
+                      />
                     </div>
                   </div>
                 );
@@ -2533,20 +3541,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/70">
                 <div className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
                   <Coins className="w-4 h-4 text-amber-700" />
-                  <span>মোট অর্জিত কমিশন · Total Commission</span>
+                  <span>মোট কমিশন ও পরিশোধ</span>
                 </div>
                 <div className="text-2xl font-extrabold font-mono-nums text-amber-950 mt-1">
                   ৳{stats.totalCommission}
                 </div>
                 <div className="text-[11px] text-amber-800 mt-0.5">
-                  সম্পন্ন {stats.completedRides} টি রাইড থেকে ({stats.commissionRate}% হার)
+                  পরিশোধিত: ৳{stats.totalCommissionSettled} · বাকি: ৳
+                  {Math.max(0, stats.totalCommission - stats.totalCommissionSettled)}
                 </div>
               </div>
 
               <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70">
                 <div className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
                   <Wallet className="w-4 h-4 text-emerald-700" />
-                  <span>পেন্ডিং টপ-আপ · Pending Top-Ups</span>
+                  <span>পেন্ডিং ওয়ালেট টপ-আপ</span>
                 </div>
                 <div className="text-2xl font-extrabold font-mono-nums text-emerald-950 mt-1">
                   {stats.pendingTopUpsCount} টি
@@ -2559,7 +3568,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70">
                 <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
                   <Ban className="w-4 h-4 text-rose-600" />
-                  <span>কম ব্যালেন্স রাইডার · Below ৳{stats.minThreshold}</span>
+                  <span>কম ব্যালেন্স রাইডার (৳{stats.minThreshold} নিচে)</span>
                 </div>
                 <div className="text-2xl font-extrabold font-mono-nums text-slate-900 mt-1">
                   {stats.lowBalanceDrivers} জন
@@ -2576,6 +3585,173 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             )}
 
+            {/* Rider Commission Financial Breakdown Table */}
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    রাইডার কমিশন ও আর্থিক হিসাব ({driverFinancialSummaries.length} জন)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    প্রতি রাইডারের সম্পন্ন ট্রিপ, মোট কমিশন, পরিশোধিত এবং বকেয়া হিসাব ও পেমেন্ট রেকর্ড করুন।
+                  </p>
+                </div>
+              </div>
+
+              {payCommissionDriver && (
+                <form
+                  onSubmit={handleSubmitCommissionPayment}
+                  className="p-4 rounded-2xl border-2 border-emerald-500 bg-emerald-50/60 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-extrabold text-emerald-950">
+                        কমিশন পেমেন্ট রেকর্ড করুন: {payCommissionDriver.name}
+                      </div>
+                      <div className="text-[11px] text-emerald-800 font-mono-nums">
+                        {payCommissionDriver.phone} · {payCommissionDriver.vehicleType}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPayCommissionDriver(null)}
+                      className="w-8 h-8 rounded-lg bg-white border border-emerald-200 text-slate-600 flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        পরিশোধের পরিমাণ (৳)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500000}
+                        required
+                        value={payCommissionAmount}
+                        onChange={(e) => setPayCommissionAmount(e.target.value)}
+                        className="w-full h-10 px-3 rounded-xl border border-emerald-200 bg-white text-xs font-mono-nums font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        পেমেন্ট মাধ্যম
+                      </label>
+                      <select
+                        value={payCommissionMethod}
+                        onChange={(e) => setPayCommissionMethod(e.target.value as PaymentMethod)}
+                        className="w-full h-10 px-3 rounded-xl border border-emerald-200 bg-white text-xs font-semibold"
+                      >
+                        <option value="Cash">নগদ (Cash)</option>
+                        <option value="bKash">বিকাশ (bKash)</option>
+                        <option value="Nagad">নগদ অ্যাপ (Nagad)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        মন্তব্য (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="text"
+                        value={payCommissionNote}
+                        onChange={(e) => setPayCommissionNote(e.target.value)}
+                        placeholder="যেমন: সাপ্তাহিক কমিশন পরিশোধ"
+                        className="w-full h-10 px-3 rounded-xl border border-emerald-200 bg-white text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPayCommissionDriver(null)}
+                      className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+                    >
+                      বাতিল
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={payCommissionBusy}
+                      className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>
+                        {payCommissionBusy ? 'সংরক্ষণ হচ্ছে...' : 'পরিশোধিত হিসেবে সংরক্ষণ করুন'}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <th className="py-3 px-3.5 font-semibold">রাইডার ও গাড়ি</th>
+                      <th className="py-3 px-3.5 font-semibold text-right">সম্পন্ন ট্রিপ</th>
+                      <th className="py-3 px-3.5 font-semibold text-right">মোট আয়</th>
+                      <th className="py-3 px-3.5 font-semibold text-right">মোট কমিশন</th>
+                      <th className="py-3 px-3.5 font-semibold text-right">পরিশোধিত</th>
+                      <th className="py-3 px-3.5 font-semibold text-right">বাকি আছে</th>
+                      <th className="py-3 px-3.5 font-semibold text-right">পেমেন্ট</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {driverFinancialSummaries.map((row) => (
+                      <tr key={row.driver.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-3.5">
+                          <div className="font-semibold text-slate-900">{row.driver.name}</div>
+                          <div className="text-[11px] text-slate-500 font-mono-nums">
+                            {row.driver.vehicleType} · {row.driver.phone}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3.5 text-right font-mono-nums font-semibold text-slate-800">
+                          {row.completedCount} টি
+                        </td>
+                        <td className="py-3 px-3.5 text-right font-mono-nums font-semibold text-slate-900">
+                          ৳{row.totalEarned}
+                        </td>
+                        <td className="py-3 px-3.5 text-right font-mono-nums font-bold text-amber-800">
+                          ৳{row.totalCommissionPayable}
+                        </td>
+                        <td className="py-3 px-3.5 text-right font-mono-nums font-bold text-emerald-700">
+                          ৳{row.totalCommissionPaid}
+                        </td>
+                        <td className="py-3 px-3.5 text-right font-mono-nums font-bold">
+                          <span
+                            className={
+                              row.remainingDue > 0 ? 'text-rose-700' : 'text-slate-500'
+                            }
+                          >
+                            ৳{row.remainingDue}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayCommissionDriver(row.driver);
+                              setPayCommissionAmount(
+                                String(row.remainingDue > 0 ? row.remainingDue : 50)
+                              );
+                              setPayCommissionMethod('Cash');
+                              setPayCommissionNote('');
+                            }}
+                            className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            পেমেন্ট রেকর্ড করুন
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Commission & Payment Settings Form */}
               <form
@@ -2584,29 +3760,74 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               >
                 <div className="flex items-center gap-2 text-slate-900">
                   <Percent className="w-4 h-4 text-emerald-600" />
-                  <h3 className="text-sm font-bold">
-                    কমিশন ও পেমেন্ট সেটিংস · Settings
-                  </h3>
+                  <h3 className="text-sm font-bold">কমিশন নীতি ও পেমেন্ট সেটিংস</h3>
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    কমিশন শতাংশ (%) · Commission Rate (%)
+                    কমিশন হিসাবের ধরন
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
-                    required
-                    value={commissionRateDraft}
-                    onChange={(e) => setCommissionRateDraft(Number(e.target.value))}
-                    className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
-                  />
+                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-200/70 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setCommissionModeDraft('percent')}
+                      className={`h-8 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                        commissionModeDraft === 'percent'
+                          ? 'bg-white text-emerald-700 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      শতাংশ (%)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCommissionModeDraft('fixed')}
+                      className={`h-8 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                        commissionModeDraft === 'fixed'
+                          ? 'bg-white text-emerald-700 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      নির্দিষ্ট ফি (৳)
+                    </button>
+                  </div>
                 </div>
+
+                {commissionModeDraft === 'percent' ? (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      কমিশন শতাংশ (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      required
+                      value={commissionRateDraft}
+                      onChange={(e) => setCommissionRateDraft(Number(e.target.value))}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      প্রতি ট্রিপ নির্দিষ্ট কমিশন (৳)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5000}
+                      required
+                      value={fixedCommissionDraft}
+                      onChange={(e) => setFixedCommissionDraft(Number(e.target.value))}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    সর্বনিম্ন ওয়ালেট সীমা (৳) · Min Wallet Threshold
+                    সর্বনিম্ন ওয়ালেট সীমা (৳)
                   </label>
                   <input
                     type="number"
@@ -2624,7 +3845,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    অ্যাডমিন বিকাশ নম্বর · Admin bKash Number
+                    অ্যাডমিন বিকাশ নম্বর
                   </label>
                   <input
                     type="text"
@@ -2638,7 +3859,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    অ্যাডমিন নগদ নম্বর · Admin Nagad Number
+                    অ্যাডমিন নগদ নম্বর
                   </label>
                   <input
                     type="text"
@@ -2661,109 +3882,156 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  সেটিংস সংরক্ষণ · Save Settings
+                  সেটিংস সংরক্ষণ করুন
                 </button>
               </form>
 
-              {/* Rider Top-Up Requests Queue */}
-              <div className="lg:col-span-2 space-y-4">
-                <div className="flex items-center justify-between">
+              {/* Commission Payment Logs + Rider Top-Up Requests Queue */}
+              <div className="lg:col-span-2 space-y-5">
+                {/* Recent Commission Payment Logs */}
+                <div className="space-y-2">
                   <h3 className="text-sm font-bold text-slate-900">
-                    বিকাশ / নগদ টপ-আপ রিকোয়েস্ট · Top-Up Requests ({walletTopUps.length})
+                    সাম্প্রতিক কমিশন পেমেন্ট লগ ({commissionPayments.length})
                   </h3>
+                  {commissionPayments.length === 0 ? (
+                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/40 text-xs text-slate-500">
+                      এখনও কোনো কমিশন পেমেন্ট রেকর্ড করা হয়নি।
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      {commissionPayments.map((cp) => (
+                        <div
+                          key={cp.id}
+                          className="p-3 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900">
+                              {cp.driverName}{' '}
+                              <span className="font-mono-nums font-normal text-slate-500">
+                                ({cp.driverPhone})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              মাধ্যম:{' '}
+                              {cp.method === 'Cash'
+                                ? 'নগদ'
+                                : cp.method === 'bKash'
+                                  ? 'বিকাশ'
+                                  : 'নগদ অ্যাপ'}
+                              {cp.note ? ` · ${cp.note}` : ''} ·{' '}
+                              <span className="font-mono-nums">
+                                {new Date(cp.paidAt).toLocaleString('bn-BD')}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="font-extrabold font-mono-nums text-emerald-700 shrink-0">
+                            +৳{cp.amount}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
-                {walletTopUps.length === 0 ? (
-                  <div className="p-8 rounded-2xl border border-slate-200 bg-slate-50/40 text-center text-xs text-slate-500">
-                    এখনও কোনো রাইডার ওয়ালেট টপ-আপ রিকোয়েস্ট পাঠায়নি।
+                <div className="space-y-3 pt-2 border-t border-slate-200">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      বিকাশ / নগদ টপ-আপ রিকোয়েস্ট ({walletTopUps.length})
+                    </h3>
                   </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {walletTopUps.map((req) => {
-                      const isPending = req.status === 'pending';
-                      const isBusy = topUpBusyId === req.id;
-                      return (
-                        <div
-                          key={req.id}
-                          className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
-                            isPending
-                              ? 'border-amber-300 bg-amber-50/50'
-                              : 'border-slate-200 bg-white'
-                          }`}
-                        >
-                          <div className="space-y-1 min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
-                                  req.method === 'bKash'
-                                    ? 'bg-rose-100 text-rose-800'
-                                    : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                {req.method}
-                              </span>
-                              <span className="text-xs font-bold text-slate-900">
-                                {req.driverName}
-                              </span>
-                              <span className="text-[11px] font-mono-nums text-slate-500">
-                                ({req.driverPhone})
-                              </span>
-                            </div>
-                            <div className="text-xs font-mono-nums text-slate-700">
-                              পরিমাণ: <strong className="text-emerald-700">৳{req.amount}</strong> · TrxID:{' '}
-                              <strong>{req.transactionId}</strong>
-                              {req.senderPhone ? ` · প্রেরক: ${req.senderPhone}` : ''}
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-mono-nums">
-                              {new Date(req.createdAt).toLocaleString('bn-BD')}
-                              {req.adminNote ? ` · ${req.adminNote}` : ''}
-                            </div>
-                          </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            {isPending ? (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleReviewTopUp(req.id, 'approved')}
-                                  className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  {walletTopUps.length === 0 ? (
+                    <div className="p-6 rounded-2xl border border-slate-200 bg-slate-50/40 text-center text-xs text-slate-500">
+                      এখনও কোনো রাইডার ওয়ালেট টপ-আপ রিকোয়েস্ট পাঠায়নি।
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {walletTopUps.map((req) => {
+                        const isPending = req.status === 'pending';
+                        const isBusy = topUpBusyId === req.id;
+                        return (
+                          <div
+                            key={req.id}
+                            className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+                              isPending
+                                ? 'border-amber-300 bg-amber-50/50'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                    req.method === 'bKash'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
                                 >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>অনুমোদন (+৳{req.amount})</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleReviewTopUp(req.id, 'rejected')}
-                                  className="h-9 px-3 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  {req.method}
+                                </span>
+                                <span className="text-xs font-bold text-slate-900">
+                                  {req.driverName}
+                                </span>
+                                <span className="text-[11px] font-mono-nums text-slate-500">
+                                  ({req.driverPhone})
+                                </span>
+                              </div>
+                              <div className="text-xs font-mono-nums text-slate-700">
+                                পরিমাণ: <strong className="text-emerald-700">৳{req.amount}</strong> · TrxID:{' '}
+                                <strong>{req.transactionId}</strong>
+                                {req.senderPhone ? ` · প্রেরক: ${req.senderPhone}` : ''}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono-nums">
+                                {new Date(req.createdAt).toLocaleString('bn-BD')}
+                                {req.adminNote ? ` · ${req.adminNote}` : ''}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {isPending ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleReviewTopUp(req.id, 'approved')}
+                                    className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>অনুমোদন (+৳{req.amount})</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleReviewTopUp(req.id, 'rejected')}
+                                    className="h-9 px-3 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>প্রত্যাখ্যান</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                                    req.status === 'approved'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-rose-100 text-rose-700'
+                                  }`}
                                 >
-                                  <X className="w-3.5 h-3.5" />
-                                  <span>প্রত্যাখ্যান</span>
-                                </button>
-                              </>
-                            ) : (
-                              <span
-                                className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                                  req.status === 'approved'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-rose-100 text-rose-700'
-                                }`}
-                              >
-                                {req.status === 'approved' ? 'অনুমোদিত' : 'প্রত্যাখ্যাত'}
-                              </span>
-                            )}
+                                  {req.status === 'approved' ? 'অনুমোদিত' : 'প্রত্যাখ্যাত'}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 {/* Rider Wallets Table */}
                 <div className="pt-2 space-y-2">
                   <h3 className="text-sm font-bold text-slate-900">
-                    রাইডার ওয়ালেট ব্যালেন্স · Rider Wallets ({drivers.length})
+                    রাইডার ওয়ালেট ব্যালেন্স ({drivers.length})
                   </h3>
                   <div className="overflow-x-auto border border-slate-200 rounded-xl">
                     <table className="w-full text-left border-collapse text-xs">
@@ -2771,7 +4039,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                           <th className="py-2.5 px-3 font-semibold">রাইডার</th>
                           <th className="py-2.5 px-3 font-semibold text-right">ব্যালেন্স</th>
-                          <th className="py-2.5 px-3 font-semibold text-right">মোট কমিশন</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">মোট কাটা কমিশন</th>
                           <th className="py-2.5 px-3 font-semibold text-right">অ্যাডমিন রিচার্জ</th>
                         </tr>
                       </thead>
@@ -2803,7 +4071,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <td className="py-2.5 px-3 text-right">
                                 <button
                                   type="button"
-                                  onClick={() => onUpdateDriver(d.id, { walletBalance: bal + 100 })}
+                                  onClick={() => {
+                                    if (!ensureAdminSession()) return;
+                                    onUpdateDriver(d.id, { walletBalance: bal + 100 });
+                                  }}
                                   className="h-8 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold cursor-pointer"
                                 >
                                   +৳100 যোগ
@@ -2818,6 +4089,700 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* 4.75. CUSTOM LOCATIONS MANAGEMENT */}
+        {tab === 'locations' && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <form
+              onSubmit={handleSaveCustomLocation}
+              className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3 h-fit"
+            >
+              <h3 className="text-sm font-bold text-slate-900">
+                নতুন লোকেশন / স্ট্যান্ড যোগ করুন
+              </h3>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  এলাকা / স্ট্যান্ডের বাংলা নাম *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={locationForm.nameBn}
+                  onChange={(e) => setLocationForm({ ...locationForm, nameBn: e.target.value })}
+                  placeholder="যেমন: নড়াইল সরকারি ভিক্টোরিয়া কলেজ মোড়"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  ইংরেজি নাম (ঐচ্ছিক)
+                </label>
+                <input
+                  type="text"
+                  value={locationForm.nameEn}
+                  onChange={(e) => setLocationForm({ ...locationForm, nameEn: e.target.value })}
+                  placeholder="যেমন: Victoria College More"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  সার্চ কিওয়ার্ড (বাংলা ও ইংরেজি বানান, ঐচ্ছিক)
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={locationForm.searchKeywords}
+                  onChange={(e) =>
+                    setLocationForm({ ...locationForm, searchKeywords: e.target.value })
+                  }
+                  placeholder="যেমন: Noldi Bazar, Naldi, Lohagara, নলদী বাজার"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    উপজেলা *
+                  </label>
+                  <select
+                    value={locationForm.upazila}
+                    onChange={(e) => {
+                      const nextUpazila = e.target.value;
+                      const jessoreUpazilas = [
+                        'যশোর সদর',
+                        'শার্শা',
+                        'মনিরামপুর',
+                        'কেশবপুর',
+                        'ঝিকরগাছা',
+                        'চৌগাছা',
+                        'বাঘারপাড়া',
+                        'অভয়নগর',
+                      ];
+                      const khulnaUpazilas = [
+                        'খুলনা সদর',
+                        'সোনাডাঙ্গা',
+                        'দৌলতপুর',
+                        'খালিশপুর',
+                        'ফুলতলা',
+                        'ডুমুরিয়া',
+                        'রূপসা',
+                        'বটিয়াঘাটা',
+                        'তেরখাদা',
+                        'দাকোপ',
+                        'কয়রা',
+                        'পাইকগাছা',
+                      ];
+                      const gopalganjUpazilas = [
+                        'গোপালগঞ্জ সদর',
+                        'কোটালীপাড়া',
+                        'টুঙ্গিপাড়া',
+                        'মুকসুদপুর',
+                        'কাশিয়ানী',
+                      ];
+                      const narailUpazilas = ['নড়াইল সদর', 'লোহাগড়া', 'কালিয়া'];
+                      const nextDistrict = jessoreUpazilas.includes(nextUpazila)
+                        ? 'যশোর'
+                        : khulnaUpazilas.includes(nextUpazila)
+                          ? 'খুলনা'
+                          : gopalganjUpazilas.includes(nextUpazila)
+                            ? 'গোপালগঞ্জ'
+                            : narailUpazilas.includes(nextUpazila)
+                              ? 'নড়াইল'
+                              : locationForm.district;
+                      setLocationForm({
+                        ...locationForm,
+                        upazila: nextUpazila,
+                        district: nextDistrict,
+                      });
+                    }}
+                    className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium"
+                  >
+                    <optgroup label="নড়াইল জেলা">
+                      <option value="নড়াইল সদর">নড়াইল সদর</option>
+                      <option value="লোহাগড়া">লোহাগড়া</option>
+                      <option value="কালিয়া">কালিয়া</option>
+                    </optgroup>
+                    <optgroup label="যশোর জেলা">
+                      <option value="যশোর সদর">যশোর সদর</option>
+                      <option value="শার্শা">শার্শা</option>
+                      <option value="মনিরামপুর">মনিরামপুর</option>
+                      <option value="কেশবপুর">কেশবপুর</option>
+                      <option value="ঝিকরগাছা">ঝিকরগাছা</option>
+                      <option value="চৌগাছা">চৌগাছা</option>
+                      <option value="বাঘারপাড়া">বাঘারপাড়া</option>
+                      <option value="অভয়নগর">অভয়নগর</option>
+                    </optgroup>
+                    <optgroup label="খুলনা জেলা">
+                      <option value="খুলনা সদর">খুলনা সদর</option>
+                      <option value="সোনাডাঙ্গা">সোনাডাঙ্গা</option>
+                      <option value="দৌলতপুর">দৌলতপুর</option>
+                      <option value="খালিশপুর">খালিশপুর</option>
+                      <option value="ফুলতলা">ফুলতলা</option>
+                      <option value="ডুমুরিয়া">ডুমুরিয়া</option>
+                      <option value="রূপসা">রূপসা</option>
+                      <option value="বটিয়াঘাটা">বটিয়াঘাটা</option>
+                      <option value="তেরখাদা">তেরখাদা</option>
+                      <option value="দাকোপ">দাকোপ</option>
+                      <option value="কয়রা">কয়রা</option>
+                      <option value="পাইকগাছা">পাইকগাছা</option>
+                    </optgroup>
+                    <optgroup label="গোপালগঞ্জ জেলা">
+                      <option value="গোপালগঞ্জ সদর">গোপালগঞ্জ সদর</option>
+                      <option value="কোটালীপাড়া">কোটালীপাড়া</option>
+                      <option value="টুঙ্গিপাড়া">টুঙ্গিপাড়া</option>
+                      <option value="মুকসুদপুর">মুকসুদপুর</option>
+                      <option value="কাশিয়ানী">কাশিয়ানী</option>
+                    </optgroup>
+                    <option value="অন্যান্য">অন্যান্য</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    জেলা
+                  </label>
+                  <input
+                    type="text"
+                    value={locationForm.district}
+                    onChange={(e) => setLocationForm({ ...locationForm, district: e.target.value })}
+                    placeholder="নড়াইল / যশোর"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    স্থানাঙ্ক (ঐচ্ছিক)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={locationGpsBusy}
+                    onClick={handleFillLocationGps}
+                    className="text-[11px] font-bold text-emerald-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {locationGpsBusy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <LocateFixed className="w-3 h-3" />
+                    )}
+                    <span>বর্তমান GPS থেকে নিন</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={locationForm.lat}
+                    onChange={(e) => setLocationForm({ ...locationForm, lat: e.target.value })}
+                    placeholder="অক্ষাংশ (23.1656)"
+                    className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
+                  />
+                  <input
+                    type="text"
+                    value={locationForm.lng}
+                    onChange={(e) => setLocationForm({ ...locationForm, lng: e.target.value })}
+                    placeholder="দ্রাঘিমাংশ (89.5067)"
+                    className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  ল্যান্ডমার্ক নোট (ঐচ্ছিক)
+                </label>
+                <input
+                  type="text"
+                  value={locationForm.landmarkNote}
+                  onChange={(e) =>
+                    setLocationForm({ ...locationForm, landmarkNote: e.target.value })
+                  }
+                  placeholder="যেমন: প্রধান গেটের সামনে বা মেইন রোড মোড়"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={locationForm.active}
+                  onChange={(e) => setLocationForm({ ...locationForm, active: e.target.checked })}
+                  className="w-4 h-4 rounded accent-emerald-600"
+                />
+                <span>যাত্রী সার্চ সাজেশনে সক্রিয় রাখুন</span>
+              </label>
+
+              {locationFormError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                  {locationFormError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={locationSaving}
+                className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {locationSaving ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+                <span>লোকেশন সংরক্ষণ করুন</span>
+              </button>
+            </form>
+
+            <div className="lg:col-span-2 space-y-3 h-fit">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-700">
+                  সংরক্ষিত স্থানীয় লোকেশনসমূহ ({filteredLocations.length})
+                </span>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={locationSearchQuery}
+                    onChange={(e) => setLocationSearchQuery(e.target.value)}
+                    placeholder="বাংলা বা ইংরেজিতে লোকেশন খুঁজুন..."
+                    className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {locationListError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                  {locationListError}
+                </div>
+              )}
+
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <th className="py-3 px-3.5 font-semibold">স্থান ও নোট</th>
+                      <th className="py-3 px-3.5 font-semibold">উপজেলা ও জেলা</th>
+                      <th className="py-3 px-3.5 font-semibold">GPS স্থানাঙ্ক</th>
+                      <th className="py-3 px-3.5 font-semibold">অবস্থা</th>
+                      <th className="py-3 px-3.5 font-semibold text-right">অ্যাকশন</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredLocations.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-slate-500">
+                          কোনো কাস্টম লোকেশন পাওয়া যায়নি।
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredLocations.map((loc) => (
+                        <tr key={loc.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-3.5">
+                            <div className="font-bold text-slate-900">{loc.nameBn}</div>
+                            {loc.nameEn && (
+                              <div className="text-[11px] text-slate-500">{loc.nameEn}</div>
+                            )}
+                            {loc.searchKeywords && (
+                              <div className="text-[10px] text-emerald-700/80 mt-0.5 line-clamp-1">
+                                কিওয়ার্ড: {loc.searchKeywords}
+                              </div>
+                            )}
+                            {loc.landmarkNote && (
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                {loc.landmarkNote}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5">
+                            <div className="font-semibold text-slate-800">{loc.upazila}</div>
+                            <div className="text-[11px] text-slate-500">{loc.district}</div>
+                          </td>
+                          <td className="py-3 px-3.5 font-mono-nums text-[11px] text-slate-600">
+                            {typeof loc.lat === 'number' && typeof loc.lng === 'number'
+                              ? `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`
+                              : 'নির্ধারিত নয়'}
+                          </td>
+                          <td className="py-3 px-3.5">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleLocationActive(loc)}
+                              className={`text-xs font-bold cursor-pointer ${
+                                loc.active ? 'text-emerald-700' : 'text-slate-400'
+                              }`}
+                            >
+                              {loc.active ? 'সক্রিয়' : 'বন্ধ'}
+                            </button>
+                          </td>
+                          <td className="py-3 px-3.5 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditLocationModal(loc)}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                title="সম্পাদনা করুন"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>এডিট</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCustomLocation(loc)}
+                                className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title="মুছে ফেলুন"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Dedicated Edit Location Modal */}
+            {editingLocationId && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+                role="dialog"
+                aria-modal="true"
+                aria-label="লোকেশন সম্পাদনা"
+              >
+                <form
+                  onSubmit={handleUpdateLocationSubmit}
+                  className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-3.5 max-h-[90vh] overflow-y-auto"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-slate-900">
+                        লোকেশন সম্পাদনা করুন
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        পরিবর্তন সংরক্ষণ করলে সাথে সাথে যাত্রী সার্চে আপডেট হবে
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingLocationId(null);
+                        setEditLocationError('');
+                      }}
+                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                      aria-label="বন্ধ করুন"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      এলাকা / স্ট্যান্ডের বাংলা নাম *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      value={editLocationForm.nameBn}
+                      onChange={(e) =>
+                        setEditLocationForm({ ...editLocationForm, nameBn: e.target.value })
+                      }
+                      placeholder="বাংলা নাম লিখুন"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      ইংরেজি নাম (ঐচ্ছিক)
+                    </label>
+                    <input
+                      type="text"
+                      value={editLocationForm.nameEn}
+                      onChange={(e) =>
+                        setEditLocationForm({ ...editLocationForm, nameEn: e.target.value })
+                      }
+                      placeholder="ইংরেজি নাম লিখুন"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      সার্চ কিওয়ার্ড (বাংলা ও ইংরেজি বানান, ঐচ্ছিক)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={editLocationForm.searchKeywords}
+                      onChange={(e) =>
+                        setEditLocationForm({
+                          ...editLocationForm,
+                          searchKeywords: e.target.value,
+                        })
+                      }
+                      placeholder="যেমন: Noldi Bazar, Naldi, Lohagara, নলদী বাজার"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        উপজেলা *
+                      </label>
+                      <select
+                        value={editLocationForm.upazila}
+                        onChange={(e) => {
+                          const nextUpazila = e.target.value;
+                          const jessoreUpazilas = [
+                            'যশোর সদর',
+                            'শার্শা',
+                            'মনিরামপুর',
+                            'কেশবপুর',
+                            'ঝিকরগাছা',
+                            'চৌগাছা',
+                            'বাঘারপাড়া',
+                            'অভয়নগর',
+                          ];
+                          const khulnaUpazilas = [
+                            'খুলনা সদর',
+                            'সোনাডাঙ্গা',
+                            'দৌলতপুর',
+                            'খালিশপুর',
+                            'ফুলতলা',
+                            'ডুমুরিয়া',
+                            'রূপসা',
+                            'বটিয়াঘাটা',
+                            'তেরখাদা',
+                            'দাকোপ',
+                            'কয়রা',
+                            'পাইকগাছা',
+                          ];
+                          const gopalganjUpazilas = [
+                            'গোপালগঞ্জ সদর',
+                            'কোটালীপাড়া',
+                            'টুঙ্গিপাড়া',
+                            'মুকসুদপুর',
+                            'কাশিয়ানী',
+                          ];
+                          const narailUpazilas = ['নড়াইল সদর', 'লোহাগড়া', 'কালিয়া'];
+                          const nextDistrict = jessoreUpazilas.includes(nextUpazila)
+                            ? 'যশোর'
+                            : khulnaUpazilas.includes(nextUpazila)
+                              ? 'খুলনা'
+                              : gopalganjUpazilas.includes(nextUpazila)
+                                ? 'গোপালগঞ্জ'
+                                : narailUpazilas.includes(nextUpazila)
+                                  ? 'নড়াইল'
+                                  : editLocationForm.district;
+                          setEditLocationForm({
+                            ...editLocationForm,
+                            upazila: nextUpazila,
+                            district: nextDistrict,
+                          });
+                        }}
+                        className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium"
+                      >
+                        <optgroup label="নড়াইল জেলা">
+                          <option value="নড়াইল সদর">নড়াইল সদর</option>
+                          <option value="লোহাগড়া">লোহাগড়া</option>
+                          <option value="কালিয়া">কালিয়া</option>
+                        </optgroup>
+                        <optgroup label="যশোর জেলা">
+                          <option value="যশোর সদর">যশোর সদর</option>
+                          <option value="শার্শা">শার্শা</option>
+                          <option value="মনিরামপুর">মনিরামপুর</option>
+                          <option value="কেশবপুর">কেশবপুর</option>
+                          <option value="ঝিকরগাছা">ঝিকরগাছা</option>
+                          <option value="চৌগাছা">চৌগাছা</option>
+                          <option value="বাঘারপাড়া">বাঘারপাড়া</option>
+                          <option value="অভয়নগর">অভয়নগর</option>
+                        </optgroup>
+                        <optgroup label="খুলনা জেলা">
+                          <option value="খুলনা সদর">খুলনা সদর</option>
+                          <option value="সোনাডাঙ্গা">সোনাডাঙ্গা</option>
+                          <option value="দৌলতপুর">দৌলতপুর</option>
+                          <option value="খালিশপুর">খালিশপুর</option>
+                          <option value="ফুলতলা">ফুলতলা</option>
+                          <option value="ডুমুরিয়া">ডুমুরিয়া</option>
+                          <option value="রূপসা">রূপসা</option>
+                          <option value="বটিয়াঘাটা">বটিয়াঘাটা</option>
+                          <option value="তেরখাদা">তেরখাদা</option>
+                          <option value="দাকোপ">দাকোপ</option>
+                          <option value="কয়রা">কয়রা</option>
+                          <option value="পাইকগাছা">পাইকগাছা</option>
+                        </optgroup>
+                        <optgroup label="গোপালগঞ্জ জেলা">
+                          <option value="গোপালগঞ্জ সদর">গোপালগঞ্জ সদর</option>
+                          <option value="কোটালীপাড়া">কোটালীপাড়া</option>
+                          <option value="টুঙ্গিপাড়া">টুঙ্গিপাড়া</option>
+                          <option value="মুকসুদপুর">মুকসুদপুর</option>
+                          <option value="কাশিয়ানী">কাশিয়ানী</option>
+                        </optgroup>
+                        <option value="অন্যান্য">অন্যান্য</option>
+                        {![
+                          'নড়াইল সদর',
+                          'লোহাগড়া',
+                          'কালিয়া',
+                          'যশোর সদর',
+                          'শার্শা',
+                          'মনিরামপুর',
+                          'কেশবপুর',
+                          'ঝিকরগাছা',
+                          'চৌগাছা',
+                          'বাঘারপাড়া',
+                          'অভয়নগর',
+                          'খুলনা সদর',
+                          'সোনাডাঙ্গা',
+                          'দৌলতপুর',
+                          'খালিশপুর',
+                          'ফুলতলা',
+                          'ডুমুরিয়া',
+                          'রূপসা',
+                          'বটিয়াঘাটা',
+                          'তেরখাদা',
+                          'দাকোপ',
+                          'কয়রা',
+                          'পাইকগাছা',
+                          'গোপালগঞ্জ সদর',
+                          'কোটালীপাড়া',
+                          'টুঙ্গিপাড়া',
+                          'মুকসুদপুর',
+                          'কাশিয়ানী',
+                          'অন্যান্য',
+                        ].includes(editLocationForm.upazila) &&
+                          editLocationForm.upazila && (
+                            <option value={editLocationForm.upazila}>
+                              {editLocationForm.upazila}
+                            </option>
+                          )}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        জেলা
+                      </label>
+                      <input
+                        type="text"
+                        value={editLocationForm.district}
+                        onChange={(e) =>
+                          setEditLocationForm({ ...editLocationForm, district: e.target.value })
+                        }
+                        placeholder="নড়াইল / যশোর"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        GPS স্থানাঙ্ক (ঐচ্ছিক)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={editLocationGpsBusy}
+                        onClick={handleFillEditLocationGps}
+                        className="text-[11px] font-bold text-emerald-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {editLocationGpsBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <LocateFixed className="w-3 h-3" />
+                        )}
+                        <span>বর্তমান GPS থেকে নিন</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={editLocationForm.lat}
+                        onChange={(e) =>
+                          setEditLocationForm({ ...editLocationForm, lat: e.target.value })
+                        }
+                        placeholder="অক্ষাংশ (23.1656)"
+                        className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
+                      />
+                      <input
+                        type="text"
+                        value={editLocationForm.lng}
+                        onChange={(e) =>
+                          setEditLocationForm({ ...editLocationForm, lng: e.target.value })
+                        }
+                        placeholder="দ্রাঘিমাংশ (89.5067)"
+                        className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      ল্যান্ডমার্ক নোট (ঐচ্ছিক)
+                    </label>
+                    <input
+                      type="text"
+                      value={editLocationForm.landmarkNote}
+                      onChange={(e) =>
+                        setEditLocationForm({ ...editLocationForm, landmarkNote: e.target.value })
+                      }
+                      placeholder="যেমন: প্রধান গেটের সামনে বা মেইন রোড মোড়"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editLocationForm.active}
+                      onChange={(e) =>
+                        setEditLocationForm({ ...editLocationForm, active: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded accent-emerald-600"
+                    />
+                    <span>যাত্রী সার্চ সাজেশনে সক্রিয় রাখুন</span>
+                  </label>
+
+                  {editLocationError && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                      {editLocationError}
+                    </div>
+                  )}
+
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={editLocationSaving}
+                      className="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {editLocationSaving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      <span>আপডেট সংরক্ষণ করুন</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingLocationId(null);
+                        setEditLocationError('');
+                      }}
+                      className="h-10 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                    >
+                      বাতিল
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
           </div>
         )}
 
@@ -3062,7 +5027,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        downloadJsonFile(`goti-ride-passengers-${dateStamp()}.json`, users);
+                        if (!ensureAdminSession()) return;
+                        downloadJsonFile(
+                          `goti-ride-passengers-${dateStamp()}.json`,
+                          redactUsersForExport(users)
+                        );
                         showExportToast('যাত্রী JSON ডাউনলোড হয়েছে।');
                       }}
                       className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
@@ -3092,7 +5061,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        downloadJsonFile(`goti-ride-drivers-${dateStamp()}.json`, drivers);
+                        if (!ensureAdminSession()) return;
+                        downloadJsonFile(
+                          `goti-ride-drivers-${dateStamp()}.json`,
+                          redactDriversForExport(drivers)
+                        );
                         showExportToast('রাইডার JSON ডাউনলোড হয়েছে।');
                       }}
                       className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
@@ -3122,6 +5095,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (!ensureAdminSession()) return;
                         downloadJsonFile(`goti-ride-trips-${dateStamp()}.json`, rides);
                         showExportToast('রাইড JSON ডাউনলোড হয়েছে।');
                       }}
@@ -3143,6 +5117,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      if (!ensureAdminSession()) return;
                       downloadJsonFile(`goti-ride-fares-zones-${dateStamp()}.json`, faresZones);
                       showExportToast('ভাড়া ও জোন কনফিগ ডাউনলোড হয়েছে।');
                     }}
@@ -3197,10 +5172,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <button
                       type="button"
                       onClick={handleDownloadAssetLinks}
-                      className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer sm:col-span-2"
+                      className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
-                      Android Play Store assetlinks.json টেমপ্লেট
+                      Android assetlinks.json
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!ensureAdminSession()) return;
+                        downloadTextFile(
+                          '_redirects',
+                          '/* /index.html 200\n',
+                          'text/plain;charset=utf-8'
+                        );
+                        showExportToast('Netlify _redirects ফাইল ডাউনলোড হয়েছে।');
+                      }}
+                      className="h-10 px-3 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Netlify _redirects
                     </button>
                   </div>
                 </div>
@@ -3241,13 +5233,66 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
               </div>
 
+              {/* Admin Security Password Update */}
+              <form
+                onSubmit={handleUpdateAdminPassword}
+                className="p-4 rounded-2xl border border-slate-200 bg-white space-y-3"
+              >
+                <div className="flex items-center gap-2 text-slate-900">
+                  <Lock className="w-4 h-4 text-emerald-600" />
+                  <h4 className="text-xs font-bold">
+                    অ্যাডমিন পাসওয়ার্ড পরিবর্তন · Change Admin Password
+                  </h4>
+                </div>
+                {isEnvAdminPasswordActive() && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                    নোট: বর্তমানে <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> সক্রিয় আছে। Netlify ডিপ্লয়মেন্টে পাসওয়ার্ড স্থায়ীভাবে পরিবর্তন করতে Netlify Environment Variables-এ নতুন হ্যাশ আপডেট করুন।
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newAdminPassword}
+                    onChange={(e) => setNewAdminPassword(e.target.value)}
+                    placeholder="নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)"
+                    className="h-10 px-3 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmAdminPassword}
+                    onChange={(e) => setConfirmAdminPassword(e.target.value)}
+                    placeholder="নতুন পাসওয়ার্ড নিশ্চিত করুন"
+                    className="h-10 px-3 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    পাসওয়ার্ড আপডেট করুন
+                  </button>
+                </div>
+                {adminPassError && (
+                  <div className="text-xs text-rose-600 font-medium">{adminPassError}</div>
+                )}
+                {adminPassNotice && (
+                  <div className="text-xs text-emerald-700 font-semibold">{adminPassNotice}</div>
+                )}
+              </form>
+
               {/* Publish Checklist */}
               <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs text-slate-700 space-y-1.5">
                 <div className="font-bold text-slate-900">
-                  অ্যাপ পাবলিশ করার সংক্ষিপ্ত নির্দেশনা · Publish Checklist
+                  অ্যাপ পাবলিশ করার সংক্ষিপ্ত নির্দেশনা · Publish & Netlify Checklist
                 </div>
                 <p>
-                  ১. <strong>Web / PWA লাইভ:</strong> অ্যাপটি Shared URL-এ হোস্ট করলে Android Chrome-এ সরাসরি &quot;Add to Home Screen / Install App&quot; হিসেবে কাজ করবে।
+                  ১. <strong>Netlify Deployment (404 সমাধান):</strong> বিল্ড কমান্ড{' '}
+                  <span className="font-mono-nums font-semibold">npm run build</span> এবং Publish directory{' '}
+                  <span className="font-mono-nums font-semibold">dist</span> দিন। <span className="font-mono-nums">dist/</span>-এর ভেতরে{' '}
+                  <span className="font-mono-nums">index.html</span> ও <span className="font-mono-nums">_redirects</span> (<span className="font-mono-nums">/* /index.html 200</span>) স্বয়ংক্রিয়ভাবে যুক্ত আছে।
                 </p>
                 <p>
                   ২. <strong>Google Play Store (Android APK / AAB):</strong>{' '}

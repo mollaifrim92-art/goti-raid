@@ -1,5 +1,19 @@
-import { Driver, FaresZonesConfig, Ride, User, VehicleFare, VehicleType, Zone } from '../types';
+import {
+  CommissionMode,
+  CommissionPayment,
+  CustomLocation,
+  Driver,
+  FaresZonesConfig,
+  Ride,
+  User,
+  VehicleFare,
+  VehicleType,
+  Zone,
+} from '../types';
 import { getPointLatLng, haversineDistanceKm } from '../utils/narailGeo';
+import { LOHAGARA_97_LOCATIONS } from './lohagaraLocations';
+import { JESSORE_86_LOCATIONS } from './jessoreLocations';
+import { REGIONAL_41_LOCATIONS } from './regionalLocations';
 
 export const VEHICLE_TYPES: VehicleType[] = [
   'ভ্যান',
@@ -15,6 +29,9 @@ export const DEFAULT_FARES: VehicleFare[] = [
     nameEn: 'Van',
     baseFare: 20,
     perKmRate: 12,
+    minFare: 20,
+    adjustmentPercent: 0,
+    extraCharge: 0,
     etaMinutes: 4,
     capacity: '২ জন · 2 Seats',
   },
@@ -23,6 +40,9 @@ export const DEFAULT_FARES: VehicleFare[] = [
     nameEn: 'Easybike',
     baseFare: 25,
     perKmRate: 15,
+    minFare: 25,
+    adjustmentPercent: 0,
+    extraCharge: 0,
     etaMinutes: 3,
     capacity: '৪ জন · 4 Seats',
   },
@@ -31,6 +51,9 @@ export const DEFAULT_FARES: VehicleFare[] = [
     nameEn: 'Motorbike',
     baseFare: 35,
     perKmRate: 20,
+    minFare: 35,
+    adjustmentPercent: 0,
+    extraCharge: 0,
     etaMinutes: 2,
     capacity: '১ জন · 1 Seat',
   },
@@ -39,6 +62,9 @@ export const DEFAULT_FARES: VehicleFare[] = [
     nameEn: 'Private Car',
     baseFare: 120,
     perKmRate: 45,
+    minFare: 150,
+    adjustmentPercent: 0,
+    extraCharge: 0,
     etaMinutes: 6,
     capacity: '৪ জন · AC Car',
   },
@@ -47,6 +73,9 @@ export const DEFAULT_FARES: VehicleFare[] = [
     nameEn: 'Ambulance',
     baseFare: 300,
     perKmRate: 60,
+    minFare: 350,
+    adjustmentPercent: 0,
+    extraCharge: 0,
     etaMinutes: 5,
     capacity: 'জরুরি সেবা · Emergency',
     isEmergency: true,
@@ -614,11 +643,18 @@ export const DEFAULT_ZONES: Zone[] = [
   },
 ];
 
+export const DEFAULT_FARE_ROUNDING_STEP: 1 | 5 | 10 = 5;
+export const DEFAULT_GLOBAL_ADJUSTMENT_PERCENT = 0;
+export const DEFAULT_NIGHT_PEAK_ENABLED = false;
+export const DEFAULT_NIGHT_PEAK_CHARGE = 0;
 export const DEFAULT_COMMISSION_RATE = 10;
+export const DEFAULT_COMMISSION_MODE: CommissionMode = 'percent';
+export const DEFAULT_FIXED_COMMISSION = 15;
 export const DEFAULT_MIN_WALLET_THRESHOLD = -100;
 export const INITIAL_RIDER_WALLET_BALANCE = 200;
-export const DEFAULT_ADMIN_BKASH = '01700-001122';
-export const DEFAULT_ADMIN_NAGAD = '01800-001122';
+const envVars = (import.meta.env || {}) as Record<string, string | undefined>;
+export const DEFAULT_ADMIN_BKASH = envVars.VITE_ADMIN_BKASH || '01700-001122';
+export const DEFAULT_ADMIN_NAGAD = envVars.VITE_ADMIN_NAGAD || '01800-001122';
 export const DEFAULT_REQUIRE_RIDER_APPROVAL = true;
 
 export const AMBULANCE_CATEGORIES = [
@@ -638,7 +674,13 @@ export const DEFAULT_FARES_ZONES: FaresZonesConfig = {
   id: 'default',
   zones: DEFAULT_ZONES,
   fares: DEFAULT_FARES,
+  fareRoundingStep: DEFAULT_FARE_ROUNDING_STEP,
+  globalAdjustmentPercent: DEFAULT_GLOBAL_ADJUSTMENT_PERCENT,
+  nightPeakEnabled: DEFAULT_NIGHT_PEAK_ENABLED,
+  nightPeakCharge: DEFAULT_NIGHT_PEAK_CHARGE,
   commissionRate: DEFAULT_COMMISSION_RATE,
+  commissionMode: DEFAULT_COMMISSION_MODE,
+  fixedCommissionAmount: DEFAULT_FIXED_COMMISSION,
   minWalletThreshold: DEFAULT_MIN_WALLET_THRESHOLD,
   adminBkashNumber: DEFAULT_ADMIN_BKASH,
   adminNagadNumber: DEFAULT_ADMIN_NAGAD,
@@ -648,14 +690,20 @@ export const DEFAULT_FARES_ZONES: FaresZonesConfig = {
 
 const now = 1732800000000;
 
+// Salted SHA-256 hashes for seeded demo accounts (never stored in plain text)
+const SEED_USER_PASSWORD_HASH =
+  's2$876ac59aa7bf6d8b$9894afd55158c067ea96baabdacf97c4d56c1da2394d4a7da528d741a3dd8839';
+const SEED_RECOVERY_PIN_HASH =
+  's2$f4ae5cbeab59707f$effdc5cc98288c904b0e47b5082399bff3c832a9d1fcdbde3fd6678c92ae227c';
+
 export const DEFAULT_USERS: User[] = [
   {
     id: 'usr_rahul',
     name: 'রাহুল আহমেদ (Rahul)',
     phone: '01711223344',
-    password: '1234',
-    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন (ডেমো: 1234)',
-    recoveryPinHash: '1234',
+    password: SEED_USER_PASSWORD_HASH,
+    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন · Recovery PIN',
+    recoveryPinHash: SEED_RECOVERY_PIN_HASH,
     status: 'active',
     createdAt: now - 86400000 * 5,
     updatedAt: now - 86400000 * 5,
@@ -664,9 +712,9 @@ export const DEFAULT_USERS: User[] = [
     id: 'usr_tania',
     name: 'তানিয়া আক্তার (Tania)',
     phone: '01755667788',
-    password: '1234',
-    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন (ডেমো: 1234)',
-    recoveryPinHash: '1234',
+    password: SEED_USER_PASSWORD_HASH,
+    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন · Recovery PIN',
+    recoveryPinHash: SEED_RECOVERY_PIN_HASH,
     status: 'active',
     createdAt: now - 86400000 * 3,
     updatedAt: now - 86400000 * 3,
@@ -675,9 +723,9 @@ export const DEFAULT_USERS: User[] = [
     id: 'usr_sakib',
     name: 'সাকিব হাসান (Sakib)',
     phone: '01911223344',
-    password: '1234',
-    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন (ডেমো: 1234)',
-    recoveryPinHash: '1234',
+    password: SEED_USER_PASSWORD_HASH,
+    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন · Recovery PIN',
+    recoveryPinHash: SEED_RECOVERY_PIN_HASH,
     status: 'active',
     createdAt: now - 86400000 * 2,
     updatedAt: now - 86400000 * 2,
@@ -689,9 +737,9 @@ export const DEFAULT_DRIVERS: Driver[] = [
     id: 'drv_karim',
     name: 'করিম মিয়া (Karim)',
     phone: '01811223344',
-    password: '1234',
-    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন (ডেমো: 1234)',
-    recoveryPinHash: '1234',
+    password: SEED_USER_PASSWORD_HASH,
+    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন · Recovery PIN',
+    recoveryPinHash: SEED_RECOVERY_PIN_HASH,
     vehicleType: 'মটরবাইক',
     vehicleNumber: 'নড়াইল-ল-১২-৪৫২১',
     vehicleModel: 'Bajaj Pulsar 150',
@@ -707,9 +755,9 @@ export const DEFAULT_DRIVERS: Driver[] = [
     id: 'drv_jamal',
     name: 'জামাল উদ্দিন (Jamal)',
     phone: '01822334455',
-    password: '1234',
-    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন (ডেমো: 1234)',
-    recoveryPinHash: '1234',
+    password: SEED_USER_PASSWORD_HASH,
+    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন · Recovery PIN',
+    recoveryPinHash: SEED_RECOVERY_PIN_HASH,
     vehicleType: 'ইজিবাইক',
     vehicleNumber: 'নড়াইল-থ-১১-৮৮৩০',
     vehicleModel: 'Mishuk Auto Easybike',
@@ -725,9 +773,9 @@ export const DEFAULT_DRIVERS: Driver[] = [
     id: 'drv_rafiq',
     name: 'রফিকুল ইসলাম (Rafiq)',
     phone: '01833445566',
-    password: '1234',
-    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন (ডেমো: 1234)',
-    recoveryPinHash: '1234',
+    password: SEED_USER_PASSWORD_HASH,
+    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন · Recovery PIN',
+    recoveryPinHash: SEED_RECOVERY_PIN_HASH,
     vehicleType: 'ভ্যান',
     vehicleNumber: 'নড়াইল-ভ-০৪-১১২২',
     vehicleModel: 'Electric Battery Van',
@@ -743,9 +791,9 @@ export const DEFAULT_DRIVERS: Driver[] = [
     id: 'drv_mahmud',
     name: 'মাহমুদ হাসান (Mahmud)',
     phone: '01844556677',
-    password: '1234',
-    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন (ডেমো: 1234)',
-    recoveryPinHash: '1234',
+    password: SEED_USER_PASSWORD_HASH,
+    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন · Recovery PIN',
+    recoveryPinHash: SEED_RECOVERY_PIN_HASH,
     vehicleType: 'প্রাইভেট কার',
     vehicleNumber: 'নড়াইল-গ-৩৪-৭৮৯০',
     vehicleModel: 'Toyota Corolla Axio',
@@ -762,9 +810,9 @@ export const DEFAULT_DRIVERS: Driver[] = [
     id: 'drv_ambulance',
     name: 'সহায়তা অ্যাম্বুলেন্স (Sohayota)',
     phone: '01855667788',
-    password: '1234',
-    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন (ডেমো: 1234)',
-    recoveryPinHash: '1234',
+    password: SEED_USER_PASSWORD_HASH,
+    securityQuestion: '৪-৬ সংখ্যার রিকভারি পিন · Recovery PIN',
+    recoveryPinHash: SEED_RECOVERY_PIN_HASH,
     vehicleType: 'এ্যাম্বুলেন্স',
     vehicleNumber: 'নড়াইল-ছ-৭১-০৯১১',
     ambulanceCategory: 'জরুরি / আইসিইউ অ্যাম্বুলেন্স · Emergency / ICU',
@@ -854,6 +902,133 @@ export const DEFAULT_RIDES: Ride[] = [
   },
 ];
 
+export const DEFAULT_CUSTOM_LOCATIONS: CustomLocation[] = [
+  {
+    id: 'loc_narail_hospital',
+    nameBn: 'নড়াইল সদর হাসপাতাল স্ট্যান্ড',
+    nameEn: 'Narail Sadar Hospital Stand',
+    searchKeywords: 'Narail Sadar Hospital, Hospital Stand, Narail, নড়াইল সদর হাসপাতাল',
+    upazila: 'নড়াইল সদর',
+    district: 'নড়াইল',
+    lat: 23.1686,
+    lng: 89.5052,
+    landmarkNote: 'হাসপাতাল প্রধান ফটকের সামনে',
+    active: true,
+    createdAt: now - 86400000 * 5,
+    updatedAt: now - 86400000 * 5,
+  },
+  {
+    id: 'loc_rupganj_bazar',
+    nameBn: 'রূপগঞ্জ বাজার কেন্দ্রীয় মোড়',
+    nameEn: 'Rupganj Bazar Central More',
+    searchKeywords: 'Rupganj Bazar, Rupgonj Bazar, Central More, Narail, রূপগঞ্জ বাজার',
+    upazila: 'নড়াইল সদর',
+    district: 'নড়াইল',
+    lat: 23.1605,
+    lng: 89.5122,
+    landmarkNote: 'বড় বাজার ও মাছ ঘাট সংযোগ',
+    active: true,
+    createdAt: now - 86400000 * 4,
+    updatedAt: now - 86400000 * 4,
+  },
+  {
+    id: 'loc_chitra_bridge',
+    nameBn: 'চিত্রা সেতু পশ্চিম পাড় স্ট্যান্ড',
+    nameEn: 'Chitra Bridge West Stand',
+    searchKeywords: 'Chitra Bridge, Chitra Setu, Narail, চিত্রা সেতু',
+    upazila: 'নড়াইল সদর',
+    district: 'নড়াইল',
+    lat: 23.1731,
+    lng: 89.5175,
+    landmarkNote: 'চিত্রা নদীর সেতু সংলগ্ন',
+    active: true,
+    createdAt: now - 86400000 * 4,
+    updatedAt: now - 86400000 * 4,
+  },
+  {
+    id: 'loc_lohagara_stand',
+    nameBn: 'লোহাগড়া কেন্দ্রীয় বাস স্ট্যান্ড',
+    nameEn: 'Lohagara Central Bus Stand',
+    searchKeywords: 'Lohagara Bus Stand, Lohagora Central Stand, Laxmipasha, লোহাগড়া বাস স্ট্যান্ড',
+    upazila: 'লোহাগড়া',
+    district: 'নড়াইল',
+    lat: 23.1795,
+    lng: 89.6472,
+    landmarkNote: 'লক্ষ্মীপাশা-লোহাগড়া মেইন রোড',
+    active: true,
+    createdAt: now - 86400000 * 3,
+    updatedAt: now - 86400000 * 3,
+  },
+  {
+    id: 'loc_kalia_bazar',
+    nameBn: 'কালিয়া বাজার ও খেয়াঘাট স্ট্যান্ড',
+    nameEn: 'Kalia Bazar & Ferry Ghat',
+    searchKeywords: 'Kalia Bazar, Kaliya Bazar, Kheya Ghat, Kalia, কালিয়া বাজার',
+    upazila: 'কালিয়া',
+    district: 'নড়াইল',
+    lat: 23.0425,
+    lng: 89.6285,
+    landmarkNote: 'উপজেলা পরিষদ ও নবগঙ্গা ঘাট',
+    active: true,
+    createdAt: now - 86400000 * 2,
+    updatedAt: now - 86400000 * 2,
+  },
+  {
+    id: 'loc_mahajan_ghat',
+    nameBn: 'মহাজন বাজার ও ঘাট',
+    nameEn: 'Mahajan Bazar & Ghat',
+    searchKeywords: 'Mahajan Bazar, Mohajon Ghat, Kalia, মহাজন বাজার',
+    upazila: 'কালিয়া',
+    district: 'নড়াইল',
+    lat: 23.0955,
+    lng: 89.6255,
+    landmarkNote: 'মহাজন মূল বাজার স্ট্যান্ড',
+    active: true,
+    createdAt: now - 86400000 * 2,
+    updatedAt: now - 86400000 * 2,
+  },
+  ...LOHAGARA_97_LOCATIONS,
+  ...JESSORE_86_LOCATIONS,
+  ...REGIONAL_41_LOCATIONS,
+];
+
+export function findMissingSeedLocations(existing: CustomLocation[]): CustomLocation[] {
+  const seenIds = new Set(existing.map((l) => l.id));
+  const seenNames = new Set(existing.map((l) => l.nameBn.trim().toLowerCase()));
+  return DEFAULT_CUSTOM_LOCATIONS.filter((seed) => {
+    const normName = seed.nameBn.trim().toLowerCase();
+    return !seenIds.has(seed.id) && !seenNames.has(normName);
+  });
+}
+
+export function mergeMissingSeedLocations(existing: CustomLocation[]): {
+  merged: CustomLocation[];
+  added: CustomLocation[];
+} {
+  const added = findMissingSeedLocations(existing);
+  if (added.length === 0) {
+    return { merged: existing, added: [] };
+  }
+  return {
+    merged: [...existing, ...added],
+    added,
+  };
+}
+
+export const DEFAULT_COMMISSION_PAYMENTS: CommissionPayment[] = [
+  {
+    id: 'cpay_seed_1',
+    driverId: 'drv_karim',
+    driverName: 'করিম মিয়া (Karim)',
+    driverPhone: '01811223344',
+    amount: 13,
+    method: 'bKash',
+    note: 'ট্রিপ কমিশন নিষ্পত্তি',
+    paidAt: now - 3600000,
+    createdAt: now - 3600000,
+  },
+];
+
 function findPointCoordInZones(
   zones: Zone[],
   locationName: string,
@@ -913,9 +1088,92 @@ export function calculateZoneDistanceKm(
   return 3.5;
 }
 
-export function calculateFare(fareConfig: VehicleFare | undefined, distanceKm: number): number {
-  if (!fareConfig || distanceKm <= 0) return 0;
-  return Math.round(fareConfig.baseFare + distanceKm * fareConfig.perKmRate);
+export interface FarePricingOptions {
+  fareRoundingStep?: 1 | 5 | 10;
+  globalAdjustmentPercent?: number;
+  nightPeakEnabled?: boolean;
+  nightPeakCharge?: number;
+}
+
+export interface FareBreakdown {
+  baseFare: number;
+  distanceCharge: number;
+  extraCharge: number;
+  subtotal: number;
+  adjustmentPercent: number;
+  adjustmentAmount: number;
+  minFare: number;
+  roundingStep: 1 | 5 | 10;
+  finalFare: number;
+  minFareApplied: boolean;
+}
+
+export function calculateFareBreakdown(
+  fareConfig: VehicleFare | undefined,
+  distanceKm: number,
+  pricing?: FarePricingOptions
+): FareBreakdown {
+  const step: 1 | 5 | 10 =
+    pricing?.fareRoundingStep === 10 || pricing?.fareRoundingStep === 1
+      ? pricing.fareRoundingStep
+      : DEFAULT_FARE_ROUNDING_STEP;
+  if (!fareConfig || distanceKm <= 0) {
+    return {
+      baseFare: fareConfig?.baseFare ?? 0,
+      distanceCharge: 0,
+      extraCharge: 0,
+      subtotal: 0,
+      adjustmentPercent: 0,
+      adjustmentAmount: 0,
+      minFare: fareConfig?.minFare ?? fareConfig?.baseFare ?? 0,
+      roundingStep: step,
+      finalFare: 0,
+      minFareApplied: false,
+    };
+  }
+
+  const baseFare = Math.max(0, Math.round(fareConfig.baseFare || 0));
+  const perKmRate = Math.max(0, Math.round(fareConfig.perKmRate || 0));
+  const minFare = Math.max(0, Math.round(fareConfig.minFare ?? baseFare));
+  const vehicleExtra = Math.max(0, Math.round(fareConfig.extraCharge || 0));
+  const peakExtra = pricing?.nightPeakEnabled
+    ? Math.max(0, Math.round(pricing.nightPeakCharge || 0))
+    : 0;
+  const extraCharge = vehicleExtra + peakExtra;
+
+  const distanceCharge = Math.round(distanceKm * perKmRate);
+  const subtotal = baseFare + distanceCharge + extraCharge;
+
+  const rawAdj =
+    (pricing?.globalAdjustmentPercent ?? 0) + (fareConfig.adjustmentPercent ?? 0);
+  const adjustmentPercent = Math.max(-50, Math.min(200, Math.round(rawAdj)));
+  const adjustmentAmount =
+    adjustmentPercent !== 0 ? Math.round((subtotal * adjustmentPercent) / 100) : 0;
+
+  const rawTotal = Math.max(0, subtotal + adjustmentAmount);
+  const roundedTotal = step > 1 ? Math.round(rawTotal / step) * step : Math.round(rawTotal);
+  const finalFare = Math.max(minFare, roundedTotal);
+
+  return {
+    baseFare,
+    distanceCharge,
+    extraCharge,
+    subtotal,
+    adjustmentPercent,
+    adjustmentAmount,
+    minFare,
+    roundingStep: step,
+    finalFare,
+    minFareApplied: finalFare === minFare && roundedTotal < minFare,
+  };
+}
+
+export function calculateFare(
+  fareConfig: VehicleFare | undefined,
+  distanceKm: number,
+  pricing?: FarePricingOptions
+): number {
+  return calculateFareBreakdown(fareConfig, distanceKm, pricing).finalFare;
 }
 
 export function getDriverWalletBalance(driver: Pick<Driver, 'walletBalance'> | undefined | null): number {
@@ -923,8 +1181,18 @@ export function getDriverWalletBalance(driver: Pick<Driver, 'walletBalance'> | u
   return typeof driver.walletBalance === 'number' ? driver.walletBalance : INITIAL_RIDER_WALLET_BALANCE;
 }
 
-export function calculateCommissionAmount(fare: number, commissionRate = DEFAULT_COMMISSION_RATE): number {
-  if (fare <= 0 || commissionRate <= 0) return 0;
+export function calculateCommissionAmount(
+  fare: number,
+  commissionRate = DEFAULT_COMMISSION_RATE,
+  commissionMode: CommissionMode = DEFAULT_COMMISSION_MODE,
+  fixedCommissionAmount = DEFAULT_FIXED_COMMISSION
+): number {
+  if (fare <= 0) return 0;
+  if (commissionMode === 'fixed') {
+    const cleanFixed = Math.max(0, Math.round(fixedCommissionAmount || 0));
+    return Math.min(fare, cleanFixed);
+  }
+  if (commissionRate <= 0) return 0;
   return Math.round((fare * commissionRate) / 100);
 }
 

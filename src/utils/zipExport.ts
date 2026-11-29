@@ -10,6 +10,8 @@ const SOURCE_FILE_LOADERS = import.meta.glob(
     '/package.json',
     '/tsconfig.json',
     '/vite.config.ts',
+    '/netlify.toml',
+    '/public/_redirects',
     '/metadata.json',
     '/firebase-blueprint.json',
     '/firestore.rules',
@@ -82,11 +84,13 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
   onProgress?.(50, 'PWA ও আইকন অ্যাসেট সংগ্রহ করা হচ্ছে...');
   const publicAssets = [
     '/manifest.json',
+    '/_redirects',
     '/icon.svg',
     '/pwa-192x192.png',
     '/pwa-512x512.png',
     '/pwa-maskable-512x512.png',
     '/apple-touch-icon.png',
+    '/assets/aistudio/1_35591f52.png',
   ];
 
   for (const assetUrl of publicAssets) {
@@ -102,15 +106,15 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
     }
   }
 
-  // 3. Live Database Snapshots (JSON + CSV)
+  // 3. Live Database Snapshots (JSON + CSV, credentials redacted)
   onProgress?.(65, 'ডাটাবেস স্ন্যাপশট ও রিপোর্ট তৈরি হচ্ছে...');
-  const safeUsers = users.map((u) => ({
-    ...u,
-    password: isHashedPassword(u.password) ? '[PROTECTED_HASH]' : u.password,
+  const safeUsers = users.map(({ recoveryPinHash: _rp, ...rest }) => ({
+    ...rest,
+    password: '[PROTECTED]',
   }));
-  const safeDrivers = drivers.map((d) => ({
-    ...d,
-    password: isHashedPassword(d.password) ? '[PROTECTED_HASH]' : d.password,
+  const safeDrivers = drivers.map(({ recoveryPinHash: _rp, ...rest }) => ({
+    ...rest,
+    password: '[PROTECTED]',
   }));
 
   const completedRides = rides.filter((r) => r.status === 'completed');
@@ -156,7 +160,7 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
         u.id,
         u.name,
         u.phone,
-        isHashedPassword(u.password) ? 'Protected' : u.password,
+        isHashedPassword(u.password) ? 'Protected' : 'Migrating',
         u.status,
         new Date(u.createdAt).toISOString(),
       ])
@@ -274,13 +278,15 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
       `Total Files Bundled: ${fileCount + 1}`,
       '',
       'Folders:',
-      '- source/: React + TypeScript + Tailwind + Firebase source files & rules',
-      '- public-assets/: PWA manifest and app icons',
-      '- data-snapshots/: Live JSON and UTF-8 CSV exports (passengers, drivers, rides, fares & zones)',
+      '- source/: React + TypeScript + Tailwind + Firebase + Netlify config (netlify.toml & public/_redirects)',
+      '- public-assets/: PWA manifest, _redirects, icons, and banner media',
+      '- data-snapshots/: Live JSON and UTF-8 CSV exports (credentials redacted)',
       '- publish/: Deployment configuration and Android TWA assetlinks template',
       '',
-      'To run locally inside source/:',
-      '  npm install && npm run dev',
+      'To deploy on Netlify (fixes 404 Page Not Found):',
+      '  1. Extract source/ and push to Git or run "npm install && npm run build" inside source/',
+      '  2. Publish directory: dist (dist/ contains top-level index.html and _redirects with /* /index.html 200)',
+      '  3. Or drag-and-drop the built dist/ folder directly into Netlify Drop.',
     ].join('\n')
   );
   fileCount += 3;

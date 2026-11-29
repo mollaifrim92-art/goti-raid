@@ -23,12 +23,16 @@ import {
   calculateCommissionAmount,
   DEFAULT_ADMIN_BKASH,
   DEFAULT_ADMIN_NAGAD,
+  DEFAULT_COMMISSION_MODE,
   DEFAULT_COMMISSION_RATE,
+  DEFAULT_FIXED_COMMISSION,
   DEFAULT_MIN_WALLET_THRESHOLD,
   getDriverWalletBalance,
 } from '../data/seedData';
 import {
+  CommissionPayment,
   ConnectionMode,
+  CustomLocation,
   Driver,
   FaresZonesConfig,
   Ride,
@@ -45,13 +49,16 @@ import { RideChatBox } from './RideChatBox';
 import { RideRatingCard } from './RideRatingCard';
 import { ShareTripButton } from './ShareTripButton';
 import { VehicleIcon } from './VehicleIcon';
+import { safeTelHref, sanitizeText } from '../utils/securityUtils';
 
 interface DriverPortalProps {
   users: User[];
   drivers: Driver[];
   faresZones: FaresZonesConfig;
+  customLocations?: CustomLocation[];
   rides: Ride[];
   walletTopUps: WalletTopUpRequest[];
+  commissionPayments: CommissionPayment[];
   connectionMode: ConnectionMode;
   loggedInId: string | null;
   onAuthenticated: (role: 'passenger' | 'driver', id: string) => void;
@@ -105,8 +112,8 @@ interface DriverPortalProps {
       >
     > & { recoveryAnswer?: string }
   ) => Promise<void>;
-  onResetUserPassword?: (id: string, newPassword: string) => Promise<void>;
-  onResetDriverPassword?: (id: string, newPassword: string) => Promise<void>;
+  onResetUserPassword?: (id: string, newPassword: string, recoveryAnswer: string) => Promise<void>;
+  onResetDriverPassword?: (id: string, newPassword: string, recoveryAnswer: string) => Promise<void>;
   onToggleOnline: (driverId: string, isOnline: boolean) => Promise<void>;
   onAcceptRide: (rideId: string, driver: Driver) => Promise<void>;
   onUpdateRideStatus: (rideId: string, status: RideStatus) => Promise<void>;
@@ -136,8 +143,10 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
   users,
   drivers,
   faresZones,
+  customLocations = [],
   rides,
   walletTopUps,
+  commissionPayments,
   connectionMode,
   loggedInId,
   onAuthenticated,
@@ -174,7 +183,13 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
     [drivers, loggedInId]
   );
 
+  const commissionMode = faresZones.commissionMode ?? DEFAULT_COMMISSION_MODE;
   const commissionRate = faresZones.commissionRate ?? DEFAULT_COMMISSION_RATE;
+  const fixedCommissionAmount = faresZones.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION;
+  const commissionPolicyLabel =
+    commissionMode === 'fixed'
+      ? `নির্দিষ্ট ৳${fixedCommissionAmount} / ট্রিপ`
+      : `${commissionRate}% / ট্রিপ`;
   const minThreshold = faresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
   const adminBkash = faresZones.adminBkashNumber || DEFAULT_ADMIN_BKASH;
   const adminNagad = faresZones.adminNagadNumber || DEFAULT_ADMIN_NAGAD;
@@ -185,6 +200,16 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
   const myTopUps = useMemo(
     () => (currentDriver ? walletTopUps.filter((t) => t.driverId === currentDriver.id) : []),
     [walletTopUps, currentDriver]
+  );
+
+  const myCommissionPayments = useMemo(
+    () =>
+      currentDriver
+        ? commissionPayments
+            .filter((cp) => cp.driverId === currentDriver.id)
+            .sort((a, b) => b.paidAt - a.paidAt)
+        : [],
+    [commissionPayments, currentDriver]
   );
 
   const pendingTopUpsCount = useMemo(
@@ -254,6 +279,31 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
     [completedTrips]
   );
 
+  const totalCommissionPayable = useMemo(
+    () =>
+      completedTrips.reduce(
+        (sum, r) =>
+          sum +
+          (typeof r.commissionAmount === 'number'
+            ? r.commissionAmount
+            : calculateCommissionAmount(
+                r.fare,
+                commissionRate,
+                commissionMode,
+                fixedCommissionAmount
+              )),
+        0
+      ),
+    [completedTrips, commissionRate, commissionMode, fixedCommissionAmount]
+  );
+
+  const totalCommissionPaidLedger = useMemo(
+    () => myCommissionPayments.reduce((sum, cp) => sum + cp.amount, 0),
+    [myCommissionPayments]
+  );
+
+  const remainingCommissionDue = Math.max(0, totalCommissionPayable - totalCommissionPaidLedger);
+
   const averageRating = useMemo(() => {
     const rated = completedTrips.filter((r) => typeof r.ratingByPassenger === 'number');
     if (rated.length === 0) return null;
@@ -297,7 +347,18 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
     }
   }
 
+  async function handleToggleOnlineSafe(nextOnline: boolean) {
+    if (!currentDriver) return;
+    setAcceptError('');
+    try {
+      await onToggleOnline(currentDriver.id, nextOnline);
+    } catch (err) {
+      setAcceptError(err instanceof Error ? err.message : 'অনলাইন স্ট্যাটাস পরিবর্তন করা যায়নি।');
+    }
+  }
+
   async function handleAdvanceTrip(ride: Ride) {
+    setAcceptError('');
     setBusyRideId(ride.id);
     try {
       if (ride.status === 'accepted') {
@@ -308,6 +369,8 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
         await onUpdateRideStatus(ride.id, 'completed');
         setTab('earnings');
       }
+    } catch (err) {
+      setAcceptError(err instanceof Error ? err.message : 'ট্রিপের অবস্থা পরিবর্তন করা যায়নি।');
     } finally {
       setBusyRideId(null);
     }
@@ -324,11 +387,12 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
       setTopUpError('সর্বনিম্ন ৫০ টাকা (৳50) টপ-আপ পরিমাণ লিখুন।');
       return;
     }
-    const cleanTrx = topUpTrxId.trim().toUpperCase();
+    const cleanTrx = sanitizeText(topUpTrxId, 64).toUpperCase();
     if (cleanTrx.length < 5) {
       setTopUpError('সঠিক Transaction ID (TrxID) লিখুন (কমপক্ষে ৫ অক্ষর)।');
       return;
     }
+    const cleanSender = sanitizeText(topUpSenderPhone, 32) || currentDriver.phone;
 
     setTopUpBusy(true);
     try {
@@ -337,7 +401,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
         method: topUpMethod,
         amount: parsedAmount,
         transactionId: cleanTrx,
-        senderPhone: topUpSenderPhone.trim() || currentDriver.phone,
+        senderPhone: cleanSender,
       });
       setTopUpTrxId('');
       setTopUpSuccess(
@@ -432,7 +496,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
           <button
             type="button"
             disabled={isAccountRestricted || isWalletBlocked}
-            onClick={() => onToggleOnline(currentDriver.id, !currentDriver.isOnline)}
+            onClick={() => handleToggleOnlineSafe(!currentDriver.isOnline)}
             className={`min-h-[38px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               currentDriver.isOnline && !isAccountRestricted && !isWalletBlocked
                 ? 'bg-emerald-600 text-white'
@@ -675,7 +739,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                 </p>
                 <button
                   type="button"
-                  onClick={() => onToggleOnline(currentDriver.id, true)}
+                  onClick={() => handleToggleOnlineSafe(true)}
                   className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
                 >
                   অনলাইন হোন · Go Online
@@ -724,7 +788,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                             জরুরি এ্যাম্বুলেন্স অনুরোধ · URGENT EMERGENCY
                           </span>
                           <a
-                            href={`tel:${req.passengerPhone}`}
+                            href={safeTelHref(req.passengerPhone)}
                             className="underline font-mono-nums"
                           >
                             কল: {req.passengerPhone}
@@ -766,8 +830,20 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                           {req.dropoff}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono-nums pt-1 border-t border-slate-100">
-                          কমিশন ({commissionRate}%): -৳{calculateCommissionAmount(req.fare, commissionRate)} · নিট আয়: ৳
-                          {req.fare - calculateCommissionAmount(req.fare, commissionRate)}
+                          {(() => {
+                            const estComm = calculateCommissionAmount(
+                              req.fare,
+                              commissionRate,
+                              commissionMode,
+                              fixedCommissionAmount
+                            );
+                            return (
+                              <>
+                                কমিশন ({commissionPolicyLabel}): -৳{estComm} · নিট আয়: ৳
+                                {req.fare - estComm}
+                              </>
+                            );
+                          })()}
                         </div>
                         {req.transactionId && (
                           <div className="font-mono-nums text-[11px] text-slate-600">
@@ -837,8 +913,22 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
 
                 <InteractiveRouteMap
                   zone={activeZoneObj}
+                  allZones={faresZones.zones}
+                  customLocations={customLocations}
                   pickup={activeTrip.pickup}
                   dropoff={activeTrip.dropoff}
+                  pickupCoords={
+                    typeof activeTrip.pickupLat === 'number' &&
+                    typeof activeTrip.pickupLng === 'number'
+                      ? [activeTrip.pickupLat, activeTrip.pickupLng]
+                      : null
+                  }
+                  dropoffCoords={
+                    typeof activeTrip.dropoffLat === 'number' &&
+                    typeof activeTrip.dropoffLng === 'number'
+                      ? [activeTrip.dropoffLat, activeTrip.dropoffLng]
+                      : null
+                  }
                   distanceKm={activeTrip.distanceKm}
                   rideStatus={activeTrip.status}
                   vehicleType={activeTrip.vehicleType}
@@ -858,7 +948,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                       </div>
                     </div>
                     <a
-                      href={`tel:${activeTrip.passengerPhone}`}
+                      href={safeTelHref(activeTrip.passengerPhone)}
                       className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex flex-col items-center justify-center shrink-0"
                     >
                       <span className="inline-flex items-center gap-1">
@@ -889,8 +979,13 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                           ৳{activeTrip.fare}
                         </span>
                         <div className="text-[10px] text-slate-500 font-mono-nums">
-                          কমিশন ({commissionRate}%): -৳
-                          {calculateCommissionAmount(activeTrip.fare, commissionRate)}
+                          কমিশন ({commissionPolicyLabel}): -৳
+                          {calculateCommissionAmount(
+                            activeTrip.fare,
+                            commissionRate,
+                            commissionMode,
+                            fixedCommissionAmount
+                          )}
                         </div>
                       </div>
                     </div>
@@ -974,16 +1069,72 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
               </div>
             </div>
 
+            {/* Financial Ledger Summary Card */}
+            <section className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900">কমিশন ও আর্থিক হিসাব</h3>
+                <span className="text-[10px] font-semibold text-slate-500 font-mono-nums">
+                  নীতি: {commissionPolicyLabel}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                  <div className="text-[10px] text-slate-500">মোট কমিশন</div>
+                  <div className="text-sm font-bold font-mono-nums text-slate-900 mt-0.5">
+                    ৳{totalCommissionPayable}
+                  </div>
+                </div>
+                <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-100">
+                  <div className="text-[10px] text-emerald-800">পরিশোধিত</div>
+                  <div className="text-sm font-bold font-mono-nums text-emerald-700 mt-0.5">
+                    ৳{totalCommissionPaidLedger}
+                  </div>
+                </div>
+                <div
+                  className={`p-2 rounded-xl border ${
+                    remainingCommissionDue > 0
+                      ? 'bg-rose-50 border-rose-200'
+                      : 'bg-slate-50 border-slate-100'
+                  }`}
+                >
+                  <div
+                    className={`text-[10px] ${
+                      remainingCommissionDue > 0 ? 'text-rose-700' : 'text-slate-500'
+                    }`}
+                  >
+                    বাকি আছে
+                  </div>
+                  <div
+                    className={`text-sm font-bold font-mono-nums mt-0.5 ${
+                      remainingCommissionDue > 0 ? 'text-rose-700' : 'text-slate-800'
+                    }`}
+                  >
+                    ৳{remainingCommissionDue}
+                  </div>
+                </div>
+              </div>
+            </section>
+
             <section className="space-y-2.5">
               <h3 className="text-xs font-bold text-slate-700">
-                সম্পন্ন ট্রিপসমূহ · Completed Trips ({completedTrips.length})
+                সম্পন্ন ট্রিপসমূহ ({completedTrips.length})
               </h3>
               {completedTrips.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
                   এখনও কোনো ট্রিপ সম্পন্ন হয়নি।
                 </div>
               ) : (
-                completedTrips.map((trip) => (
+                completedTrips.map((trip) => {
+                  const tripComm =
+                    typeof trip.commissionAmount === 'number'
+                      ? trip.commissionAmount
+                      : calculateCommissionAmount(
+                          trip.fare,
+                          commissionRate,
+                          commissionMode,
+                          fixedCommissionAmount
+                        );
+                  return (
                   <div
                     key={trip.id}
                     className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5"
@@ -994,7 +1145,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                           {trip.pickup} → {trip.dropoff}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono-nums">
-                          {trip.passengerName} · {trip.distanceKm.toFixed(1)} km · {trip.paymentMethod}
+                          {trip.passengerName} · {trip.distanceKm.toFixed(1)} কিমি · {trip.paymentMethod}
                         </div>
                         <div className="text-[10px] text-slate-400 font-mono-nums mt-0.5">
                           {new Date(trip.updatedAt).toLocaleDateString('bn-BD', {
@@ -1012,11 +1163,9 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                         <div className="text-sm font-bold font-mono-nums text-emerald-700">
                           +৳{trip.fare}
                         </div>
-                        {typeof trip.commissionAmount === 'number' && trip.commissionAmount > 0 && (
-                          <div className="text-[10px] text-rose-600 font-mono-nums">
-                            কমিশন: -৳{trip.commissionAmount}
-                          </div>
-                        )}
+                        <div className="text-[10px] text-rose-600 font-mono-nums">
+                          কমিশন: -৳{tripComm} · নিট: ৳{Math.max(0, trip.fare - tripComm)}
+                        </div>
                         <div className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-semibold">
                           <CheckCircle2 className="w-3 h-3" /> সম্পন্ন
                         </div>
@@ -1037,7 +1186,8 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                       />
                     )}
                   </div>
-                ))
+                  );
+                })
               )}
             </section>
           </div>
@@ -1089,19 +1239,110 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                 }`}
               >
                 <div>
-                  <div className="opacity-80">কমিশন হার</div>
-                  <div className="font-bold font-mono-nums">{commissionRate}% / রাইড</div>
+                  <div className="opacity-80">কমিশন নীতি</div>
+                  <div className="font-bold font-mono-nums">{commissionPolicyLabel}</div>
                 </div>
                 <div>
-                  <div className="opacity-80">মোট কমিশন</div>
-                  <div className="font-bold font-mono-nums">
-                    ৳{currentDriver.totalCommissionPaid ?? 0}
-                  </div>
+                  <div className="opacity-80">বাকি কমিশন</div>
+                  <div className="font-bold font-mono-nums">৳{remainingCommissionDue}</div>
                 </div>
                 <div>
                   <div className="opacity-80">সর্বনিম্ন সীমা</div>
                   <div className="font-bold font-mono-nums">৳{minThreshold}</div>
                 </div>
+              </div>
+            </section>
+
+            {/* Commission Financial Ledger & Receipt History */}
+            <section className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900">কমিশন ও আর্থিক হিসাব</h3>
+                <span className="text-[11px] font-semibold text-emerald-700 font-mono-nums">
+                  {completedTrips.length} টি সম্পন্ন ট্রিপ
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+                  <div className="text-[10px] text-slate-500">মোট প্রদেয়</div>
+                  <div className="text-sm font-extrabold font-mono-nums text-slate-900 mt-0.5">
+                    ৳{totalCommissionPayable}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-100">
+                  <div className="text-[10px] text-emerald-800">পরিশোধিত</div>
+                  <div className="text-sm font-extrabold font-mono-nums text-emerald-700 mt-0.5">
+                    ৳{totalCommissionPaidLedger}
+                  </div>
+                </div>
+                <div
+                  className={`p-2.5 rounded-xl border ${
+                    remainingCommissionDue > 0
+                      ? 'bg-rose-50 border-rose-200'
+                      : 'bg-slate-50 border-slate-100'
+                  }`}
+                >
+                  <div
+                    className={`text-[10px] ${
+                      remainingCommissionDue > 0 ? 'text-rose-700' : 'text-slate-500'
+                    }`}
+                  >
+                    বাকি আছে
+                  </div>
+                  <div
+                    className={`text-sm font-extrabold font-mono-nums mt-0.5 ${
+                      remainingCommissionDue > 0 ? 'text-rose-700' : 'text-slate-800'
+                    }`}
+                  >
+                    ৳{remainingCommissionDue}
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                <div className="text-[11px] font-bold text-slate-700">
+                  কমিশন পেমেন্ট রসিদ তালিকা ({myCommissionPayments.length})
+                </div>
+                {myCommissionPayments.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    এখনও কোনো কমিশন পেমেন্ট রেকর্ড করা হয়নি।
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {myCommissionPayments.map((cp) => (
+                      <div
+                        key={cp.id}
+                        className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800">
+                            {cp.method === 'Cash'
+                              ? 'নগদ পরিশোধ'
+                              : cp.method === 'bKash'
+                                ? 'বিকাশ পরিশোধ'
+                                : 'নগদ অ্যাপ পরিশোধ'}
+                            {cp.note ? ` · ${cp.note}` : ''}
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-mono-nums">
+                            {new Date(cp.paidAt).toLocaleDateString('bn-BD', {
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                            })}{' '}
+                            ·{' '}
+                            {new Date(cp.paidAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </div>
+                        <span className="font-bold font-mono-nums text-emerald-700 shrink-0">
+                          ৳{cp.amount}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </section>
 

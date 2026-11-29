@@ -23,6 +23,12 @@ import {
 } from '../data/seedData';
 import { Driver, User, VehicleType } from '../types';
 import { isValidMobilePhone, normalizePhoneInput, verifyPassword } from '../utils/authUtils';
+import {
+  checkAuthLockout,
+  clearAuthFailures,
+  recordAuthFailure,
+  sanitizeText,
+} from '../utils/securityUtils';
 import gotiRideSplashImg from '../assets/images/goti_ride_splash_1795889094872.jpg';
 import { VehicleIcon } from './VehicleIcon';
 
@@ -55,8 +61,8 @@ interface AuthScreenProps {
     securityQuestion?: string;
     recoveryAnswer?: string;
   }) => Promise<Driver>;
-  onResetUserPassword?: (id: string, newPassword: string) => Promise<void>;
-  onResetDriverPassword?: (id: string, newPassword: string) => Promise<void>;
+  onResetUserPassword?: (id: string, newPassword: string, recoveryAnswer: string) => Promise<void>;
+  onResetDriverPassword?: (id: string, newPassword: string, recoveryAnswer: string) => Promise<void>;
   onAuthenticated: (role: 'passenger' | 'driver', id: string) => void;
 }
 
@@ -149,41 +155,72 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     e.preventDefault();
     setError('');
     setResetSuccessMsg('');
-    const normalized = normalizePhoneInput(phoneInput);
+    const normalized = normalizePhoneInput(sanitizeText(phoneInput, 32));
     if (!normalized || !passwordInput) {
       setError('মোবাইল নম্বর এবং পাসওয়ার্ড দিন।');
+      return;
+    }
+
+    const lockScope = role === 'passenger' ? 'passenger_login' : 'driver_login';
+    const lockState = checkAuthLockout(lockScope, normalized);
+    if (lockState.locked) {
+      setError(
+        `অতিরিক্ত ভুল প্রচেষ্টার কারণে লগইন সাময়িকভাবে লক করা হয়েছে। অনুগ্রহ করে ${lockState.remainingSeconds} সেকেন্ড পর আবার চেষ্টা করুন।`
+      );
       return;
     }
 
     setBusy(true);
     try {
       if (role === 'passenger') {
-        const matched = findAccountByPhone('passenger', phoneInput) as User | null;
+        const matched = findAccountByPhone('passenger', normalized) as User | null;
         if (!matched) {
-          setError('এই নম্বরে কোনো যাত্রী অ্যাকাউন্ট পাওয়া যায়নি। নতুন হলে সাইন আপ করুন।');
+          const fail = recordAuthFailure(lockScope, normalized);
+          setError(
+            fail.locked
+              ? `৫ বার ভুল প্রচেষ্টা! লগইন ${fail.remainingSeconds} সেকেন্ডের জন্য লক হয়েছে।`
+              : `এই নম্বরে কোনো যাত্রী অ্যাকাউন্ট পাওয়া যায়নি। (${fail.attemptsLeft} বার চেষ্টা বাকি)`
+          );
           return;
         }
         const ok = await verifyPassword(passwordInput, matched.password);
         if (!ok) {
-          setError('ভুল পাসওয়ার্ড। অনুগ্রহ করে আবার চেষ্টা করুন বা নিচের Forgot Password ব্যবহার করুন।');
+          const fail = recordAuthFailure(lockScope, normalized);
+          setError(
+            fail.locked
+              ? `৫ বার ভুল পাসওয়ার্ড! নিরাপত্তার জন্য ${fail.remainingSeconds} সেকেন্ড অপেক্ষা করুন।`
+              : `ভুল পাসওয়ার্ড। আর ${fail.attemptsLeft} বার চেষ্টা বাকি আছে, অথবা নিচের Forgot Password ব্যবহার করুন।`
+          );
           return;
         }
         if (matched.status === 'blocked') {
           setError('আপনার যাত্রী অ্যাকাউন্টটি ব্লক করা হয়েছে। অ্যাডমিনের সাথে যোগাযোগ করুন।');
           return;
         }
+        clearAuthFailures(lockScope, normalized);
         onAuthenticated('passenger', matched.id);
       } else {
-        const matched = findAccountByPhone('driver', phoneInput) as Driver | null;
+        const matched = findAccountByPhone('driver', normalized) as Driver | null;
         if (!matched) {
-          setError('এই নম্বরে কোনো রাইডার অ্যাকাউন্ট পাওয়া যায়নি। নতুন হলে সাইন আপ করুন।');
+          const fail = recordAuthFailure(lockScope, normalized);
+          setError(
+            fail.locked
+              ? `৫ বার ভুল প্রচেষ্টা! লগইন ${fail.remainingSeconds} সেকেন্ডের জন্য লক হয়েছে।`
+              : `এই নম্বরে কোনো রাইডার অ্যাকাউন্ট পাওয়া যায়নি। (${fail.attemptsLeft} বার চেষ্টা বাকি)`
+          );
           return;
         }
         const ok = await verifyPassword(passwordInput, matched.password);
         if (!ok) {
-          setError('ভুল পাসওয়ার্ড। অনুগ্রহ করে আবার চেষ্টা করুন বা নিচের Forgot Password ব্যবহার করুন।');
+          const fail = recordAuthFailure(lockScope, normalized);
+          setError(
+            fail.locked
+              ? `৫ বার ভুল পাসওয়ার্ড! নিরাপত্তার জন্য ${fail.remainingSeconds} সেকেন্ড অপেক্ষা করুন।`
+              : `ভুল পাসওয়ার্ড। আর ${fail.attemptsLeft} বার চেষ্টা বাকি আছে, অথবা নিচের Forgot Password ব্যবহার করুন।`
+          );
           return;
         }
+        clearAuthFailures(lockScope, normalized);
         // Allow driver login so Pending, Suspended, or Blocked riders can inspect
         // their exact account status inside DriverPortal (online & rides remain blocked)
         onAuthenticated('driver', matched.id);
@@ -198,9 +235,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setError('');
     setPendingApprovalInfo(null);
 
-    const cleanName = nameInput.trim();
-    const cleanPhone = normalizePhoneInput(phoneInput);
-    const cleanRecovery = recoveryAnswerInput.trim();
+    const cleanName = sanitizeText(nameInput, 100);
+    const cleanPhone = normalizePhoneInput(sanitizeText(phoneInput, 32));
+    const cleanRecovery = sanitizeText(recoveryAnswerInput, 64);
 
     if (cleanName.length < 2) {
       setError('অনুগ্রহ করে আপনার সঠিক নাম লিখুন (কমপক্ষে ২ অক্ষর)।');
@@ -210,7 +247,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setError('সঠিক মোবাইল নম্বর দিন (যেমন: 01711223344)।');
       return;
     }
-    if (passwordInput.length < 4) {
+    if (passwordInput.trim().length < 4) {
       setError('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
       return;
     }
@@ -223,13 +260,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
-    const cleanPlate = vehicleNumber.trim();
-    const cleanModel = vehicleModel.trim();
-    const cleanLicense = licenseNumber.trim();
-    const cleanSeat = seatCapacity.trim();
-    const cleanAmbCat = ambulanceCategory.trim();
-    const cleanHospital = hospitalName.trim();
-    const cleanEmergencyPhone = normalizePhoneInput(emergencyContactPhone);
+    const cleanPlate = sanitizeText(vehicleNumber, 64);
+    const cleanModel = sanitizeText(vehicleModel, 100);
+    const cleanLicense = sanitizeText(licenseNumber, 64);
+    const cleanSeat = sanitizeText(seatCapacity, 32);
+    const cleanAmbCat = sanitizeText(ambulanceCategory, 64);
+    const cleanHospital = sanitizeText(hospitalName, 120);
+    const cleanEmergencyPhone = normalizePhoneInput(sanitizeText(emergencyContactPhone, 32));
 
     if (role === 'driver') {
       if (cleanPlate.length < 2) {
@@ -343,15 +380,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   function handleForgotLookup(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    const cleanPhone = normalizePhoneInput(phoneInput);
+    const cleanPhone = normalizePhoneInput(sanitizeText(phoneInput, 32));
     if (!cleanPhone) {
       setError('আপনার নিবন্ধিত মোবাইল নম্বরটি লিখুন।');
       return;
     }
-    const matched = findAccountByPhone(role, phoneInput);
-    if (!matched) {
+    const lockState = checkAuthLockout('forgot_password', cleanPhone);
+    if (lockState.locked) {
       setError(
-        `এই নম্বরে কোনো ${role === 'passenger' ? 'যাত্রী' : 'রাইডার'} অ্যাকাউন্ট পাওয়া যায়নি। ভূমিকা (Passenger/Rider) সঠিক আছে কিনা দেখুন।`
+        `অতিরিক্ত ভুল চেষ্টার কারণে সাময়িকভাবে লক করা হয়েছে। ${lockState.remainingSeconds} সেকেন্ড পর চেষ্টা করুন।`
+      );
+      return;
+    }
+    const matched = findAccountByPhone(role, cleanPhone);
+    if (!matched) {
+      const fail = recordAuthFailure('forgot_password', cleanPhone);
+      setError(
+        fail.locked
+          ? `৫ বার ভুল প্রচেষ্টা! নিরাপত্তার জন্য ${fail.remainingSeconds} সেকেন্ড অপেক্ষা করুন।`
+          : `এই নম্বরে কোনো ${role === 'passenger' ? 'যাত্রী' : 'রাইডার'} অ্যাকাউন্ট পাওয়া যায়নি। ভূমিকা (Passenger/Rider) সঠিক আছে কিনা দেখুন। (${fail.attemptsLeft} বার চেষ্টা বাকি)`
       );
       return;
     }
@@ -385,12 +432,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
-    const cleanAns = forgotAnswerInput.trim().toLowerCase();
+    const cleanAns = sanitizeText(forgotAnswerInput, 64).toLowerCase();
     if (!cleanAns) {
       setError('আপনার রিকভারি পিন বা নিরাপত্তা উত্তর লিখুন।');
       return;
     }
-    if (forgotNewPassword.length < 4) {
+    if (forgotNewPassword.trim().length < 4) {
       setError('নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
       return;
     }
@@ -399,24 +446,39 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
+    const lockKey = `${role}_${matched.phone}`;
+    const lockState = checkAuthLockout('forgot_password', lockKey);
+    if (lockState.locked) {
+      setError(
+        `অতিরিক্ত ভুল রিকভারি পিন চেষ্টার কারণে সাময়িকভাবে লক করা হয়েছে। ${lockState.remainingSeconds} সেকেন্ড পর চেষ্টা করুন।`
+      );
+      return;
+    }
+
     setBusy(true);
     try {
       const ok = await verifyPassword(cleanAns, matched.recoveryPinHash);
       if (!ok) {
-        setError('রিকভারি পিন বা নিরাপত্তা উত্তর সঠিক হয়নি।');
+        const fail = recordAuthFailure('forgot_password', lockKey);
+        setError(
+          fail.locked
+            ? `৫ বার ভুল রিকভারি পিন! নিরাপত্তার জন্য ${fail.remainingSeconds} সেকেন্ড অপেক্ষা করুন।`
+            : `রিকভারি পিন বা নিরাপত্তা উত্তর সঠিক হয়নি। (${fail.attemptsLeft} বার চেষ্টা বাকি)`
+        );
         return;
       }
+      clearAuthFailures('forgot_password', lockKey);
 
       if (role === 'passenger') {
         if (!onResetUserPassword) {
           throw new Error('পাসওয়ার্ড রিসেট সুবিধা অনুপলব্ধ।');
         }
-        await onResetUserPassword(matched.id, forgotNewPassword);
+        await onResetUserPassword(matched.id, forgotNewPassword, cleanAns);
       } else {
         if (!onResetDriverPassword) {
           throw new Error('পাসওয়ার্ড রিসেট সুবিধা অনুপলব্ধ।');
         }
-        await onResetDriverPassword(matched.id, forgotNewPassword);
+        await onResetDriverPassword(matched.id, forgotNewPassword, cleanAns);
       }
 
       const recoveredPhone = matched.phone;
@@ -480,6 +542,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   : 'পাসওয়ার্ড পুনরুদ্ধার · Reset Password'}
             </p>
           </div>
+        </div>
+
+        {/* Uploaded Hero Banner Photo */}
+        <div className="rounded-2xl overflow-hidden border border-white/90 shadow-sm bg-slate-900">
+          <img
+            src="/assets/aistudio/1_35591f52.png"
+            alt="গতি রাইড — প্রতিটি জেলা ও গ্রামের সহজ, সাশ্রয়ী রাইড শেয়ারিং"
+            referrerPolicy="no-referrer"
+            className="w-full h-auto object-cover block"
+          />
         </div>
 
         {/* Auth Mode Switcher: Login vs Sign Up (hidden on Forgot Password screen) */}

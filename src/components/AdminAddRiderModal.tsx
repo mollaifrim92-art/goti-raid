@@ -21,6 +21,7 @@ import {
 } from '../data/seedData';
 import { Driver, DriverStatus, VehicleType } from '../types';
 import { isValidMobilePhone, normalizePhoneInput } from '../utils/authUtils';
+import { sanitizeText } from '../utils/securityUtils';
 import { VehicleIcon } from './VehicleIcon';
 
 interface AdminAddRiderModalProps {
@@ -107,16 +108,16 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
     e.preventDefault();
     setError('');
 
-    const cleanName = name.trim();
-    const cleanPhone = normalizePhoneInput(phone);
-    const cleanRecovery = recoveryPin.trim();
-    const cleanPlate = vehicleNumber.trim();
-    const cleanModel = vehicleModel.trim();
-    const cleanLicense = licenseNumber.trim();
-    const cleanSeat = seatCapacity.trim();
-    const cleanAmbCat = ambulanceCategory.trim();
-    const cleanHospital = hospitalName.trim();
-    const cleanEmergencyPhone = normalizePhoneInput(emergencyContactPhone);
+    const cleanName = sanitizeText(name, 100);
+    const cleanPhone = normalizePhoneInput(sanitizeText(phone, 32));
+    const cleanRecovery = sanitizeText(recoveryPin, 64);
+    const cleanPlate = sanitizeText(vehicleNumber, 64);
+    const cleanModel = sanitizeText(vehicleModel, 100);
+    const cleanLicense = sanitizeText(licenseNumber, 64);
+    const cleanSeat = sanitizeText(seatCapacity, 32);
+    const cleanAmbCat = sanitizeText(ambulanceCategory, 64);
+    const cleanHospital = sanitizeText(hospitalName, 120);
+    const cleanEmergencyPhone = normalizePhoneInput(sanitizeText(emergencyContactPhone, 32));
 
     if (cleanName.length < 2) {
       setError('অনুগ্রহ করে রাইডারের পূর্ণ নাম লিখুন (কমপক্ষে ২ অক্ষর)।');
@@ -424,7 +425,7 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="কমপক্ষে ৪ অক্ষর (যেমন: 1234)"
+                      placeholder="কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড"
                       className="w-full h-10 pl-9 pr-9 rounded-xl border border-slate-200 text-xs font-mono-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                     <button
@@ -452,7 +453,7 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                       required
                       value={recoveryPin}
                       onChange={(e) => setRecoveryPin(e.target.value)}
-                      placeholder="যেমন: 1234 (পাসওয়ার্ড রিসেটের জন্য)"
+                      placeholder="পাসওয়ার্ড রিসেটের পিন/উত্তর"
                       className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 text-xs font-mono-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>

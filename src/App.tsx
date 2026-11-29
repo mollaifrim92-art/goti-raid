@@ -1,8 +1,13 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { Car, Navigation, ShieldCheck, Smartphone, User } from 'lucide-react';
-import { AdminPortal } from './components/AdminPortal';
-import { DriverPortal } from './components/DriverPortal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+
+const AdminPortal = lazy(() =>
+  import('./components/AdminPortal').then((m) => ({ default: m.AdminPortal }))
+);
+const DriverPortal = lazy(() =>
+  import('./components/DriverPortal').then((m) => ({ default: m.DriverPortal }))
+);
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PassengerPortal } from './components/PassengerPortal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -16,6 +21,7 @@ function GotiRideApp() {
   const [showSplash, setShowSplash] = useState(true);
   const [loggedInPassengerId, setLoggedInPassengerId] = useState<string | null>(null);
   const [loggedInDriverId, setLoggedInDriverId] = useState<string | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
   const store = useGotiRideStore();
 
   const activeRidesCount = store.rides.filter((r) =>
@@ -50,13 +56,13 @@ function GotiRideApp() {
             <Navigation className="w-4 h-4" />
           </div>
           <span className="text-base font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
-            গতি রাইড · Goti Ride
+            গতি রাইড
           </span>
         </button>
 
         {/* Zone 2: Portal Switcher Controls */}
         <nav
-          aria-label="Portal Switcher"
+          aria-label="পোর্টাল সুইচার"
           className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl shrink-0"
         >
           <button
@@ -70,7 +76,6 @@ function GotiRideApp() {
           >
             <User className="w-3.5 h-3.5" />
             <span>যাত্রী</span>
-            <span className="hidden sm:inline">· Passenger</span>
           </button>
 
           <button
@@ -84,7 +89,6 @@ function GotiRideApp() {
           >
             <Car className="w-3.5 h-3.5" />
             <span>রাইডার</span>
-            <span className="hidden sm:inline">· Driver</span>
           </button>
 
           <button
@@ -98,7 +102,6 @@ function GotiRideApp() {
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>অ্যাডমিন</span>
-            <span className="hidden sm:inline">· Admin</span>
           </button>
         </nav>
 
@@ -108,14 +111,14 @@ function GotiRideApp() {
           <div className="hidden md:flex items-center gap-3">
             <span>
               {store.connectionMode === 'firestore'
-                ? 'Firestore Live'
+                ? 'লাইভ সংযোগ'
                 : store.connectionMode === 'checking'
-                  ? 'Connecting...'
-                  : 'Local Mode'}
+                  ? 'সংযুক্ত হচ্ছে...'
+                  : 'লোকাল মোড'}
             </span>
             <span className="text-slate-300">·</span>
             <span className="font-mono-nums text-emerald-700 font-semibold">
-              {activeRidesCount} Active
+              {activeRidesCount}টি সক্রিয়
             </span>
           </div>
         </div>
@@ -125,24 +128,46 @@ function GotiRideApp() {
       <main className="flex-1 flex flex-col">
         {portal === 'admin' ? (
           <div className="flex-1 w-full max-w-6xl mx-auto p-3 sm:p-6">
-            <AdminPortal
-              users={store.users}
-              drivers={store.drivers}
-              faresZones={store.faresZones}
-              rides={store.rides}
-              walletTopUps={store.walletTopUps}
-              connectionMode={store.connectionMode}
-              connectionNote={store.connectionNote}
-              onCreateUser={store.createUser}
-              onUpdateUser={store.updateUser}
-              onDeleteUser={store.deleteUser}
-              onCreateDriver={store.createDriver}
-              onUpdateDriver={store.updateDriver}
-              onDeleteDriver={store.deleteDriver}
-              onSaveFaresZones={store.saveFaresZones}
-              onReviewWalletTopUp={store.reviewWalletTopUp}
-              onResetDemoData={store.resetDemoData}
-            />
+            <Suspense
+              fallback={
+                <div className="p-8 text-center text-xs font-semibold text-slate-500">
+                  অ্যাডমিন প্যানেল লোড হচ্ছে...
+                </div>
+              }
+            >
+              <AdminPortal
+                users={store.users}
+                drivers={store.drivers}
+                faresZones={store.faresZones}
+                rides={store.rides}
+                walletTopUps={store.walletTopUps}
+                locations={store.locations}
+                commissionPayments={store.commissionPayments}
+                connectionMode={store.connectionMode}
+                connectionNote={store.connectionNote}
+                adminToken={adminToken}
+                onAdminAuthenticated={setAdminToken}
+                onCreateUser={store.createUser}
+                onUpdateUser={(id, patch) => store.updateUser(id, patch, { adminToken })}
+                onDeleteUser={(id) => store.deleteUser(id, adminToken)}
+                onCreateDriver={(input) => store.createDriver(input, { adminToken })}
+                onUpdateDriver={(id, patch) => store.updateDriver(id, patch, { adminToken })}
+                onDeleteDriver={(id) => store.deleteDriver(id, adminToken)}
+                onSaveFaresZones={(zones, fares, settingsPatch) =>
+                  store.saveFaresZones(zones, fares, settingsPatch, adminToken)
+                }
+                onReviewWalletTopUp={(topupId, decision, adminNote) =>
+                  store.reviewWalletTopUp(topupId, decision, adminNote, adminToken)
+                }
+                onCreateLocation={(input) => store.createLocation(input, adminToken)}
+                onUpdateLocation={(id, patch) => store.updateLocation(id, patch, adminToken)}
+                onDeleteLocation={(id) => store.deleteLocation(id, adminToken)}
+                onRecordCommissionPayment={(input) =>
+                  store.recordCommissionPayment(input, adminToken)
+                }
+                onResetDemoData={() => store.resetDemoData(adminToken)}
+              />
+            </Suspense>
           </div>
         ) : (
           <div className="relative flex-1 flex items-center justify-center md:p-6 lg:gap-10 overflow-hidden">
@@ -174,49 +199,103 @@ function GotiRideApp() {
                     drivers={store.drivers}
                     faresZones={store.faresZones}
                     rides={store.rides}
+                    customLocations={store.locations}
                     connectionMode={store.connectionMode}
                     loggedInId={loggedInPassengerId}
                     onAuthenticated={handlePortalAuthenticated}
                     onLogout={() => setLoggedInPassengerId(null)}
                     onCreateUser={store.createUser}
-                    onUpdateUser={store.updateUser}
+                    onUpdateUser={(id, patch) =>
+                      store.updateUser(id, patch, { actorUserId: loggedInPassengerId })
+                    }
                     onCreateDriver={store.createDriver}
-                    onResetUserPassword={(id, password) => store.updateUser(id, { password })}
-                    onResetDriverPassword={(id, password) => store.updateDriver(id, { password })}
+                    onResetUserPassword={(id, password, recoveryProofAnswer) =>
+                      store.updateUser(id, { password }, { recoveryProofAnswer })
+                    }
+                    onResetDriverPassword={(id, password, recoveryProofAnswer) =>
+                      store.updateDriver(id, { password }, { recoveryProofAnswer })
+                    }
                     onCreateRide={store.createRide}
-                    onCancelRide={(id) => store.updateRideStatus(id, 'cancelled')}
-                    onSubmitRideRating={store.submitRideRating}
-                    onSendRideMessage={store.sendRideMessage}
+                    onCancelRide={(id) =>
+                      store.updateRideStatus(id, 'cancelled', { actorUserId: loggedInPassengerId })
+                    }
+                    onSubmitRideRating={(rideId, byRole, rating, note) =>
+                      store.submitRideRating(rideId, byRole, rating, note, {
+                        actorUserId: loggedInPassengerId,
+                      })
+                    }
+                    onSendRideMessage={(input) =>
+                      store.sendRideMessage(input, { actorUserId: loggedInPassengerId })
+                    }
                   />
                 ) : (
-                  <DriverPortal
-                    users={store.users}
-                    drivers={store.drivers}
-                    faresZones={store.faresZones}
-                    rides={store.rides}
-                    walletTopUps={store.walletTopUps}
-                    connectionMode={store.connectionMode}
-                    loggedInId={loggedInDriverId}
-                    onAuthenticated={handlePortalAuthenticated}
-                    onLogout={() => setLoggedInDriverId(null)}
-                    onCreateUser={store.createUser}
-                    onCreateDriver={store.createDriver}
-                    onUpdateDriver={store.updateDriver}
-                    onResetUserPassword={(id, password) => store.updateUser(id, { password })}
-                    onResetDriverPassword={(id, password) => store.updateDriver(id, { password })}
-                    onToggleOnline={(id, isOnline) => store.updateDriver(id, { isOnline })}
-                    onAcceptRide={store.acceptRide}
-                    onUpdateRideStatus={store.updateRideStatus}
-                    onSubmitWalletTopUp={store.submitWalletTopUp}
-                    onSubmitRideRating={store.submitRideRating}
-                    onSendRideMessage={store.sendRideMessage}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="p-8 text-center text-xs font-semibold text-slate-500">
+                        রাইডার পোর্টাল লোড হচ্ছে...
+                      </div>
+                    }
+                  >
+                    <DriverPortal
+                      users={store.users}
+                      drivers={store.drivers}
+                      faresZones={store.faresZones}
+                      rides={store.rides}
+                      walletTopUps={store.walletTopUps}
+                      commissionPayments={store.commissionPayments}
+                      customLocations={store.locations}
+                      connectionMode={store.connectionMode}
+                      loggedInId={loggedInDriverId}
+                      onAuthenticated={handlePortalAuthenticated}
+                      onLogout={() => setLoggedInDriverId(null)}
+                      onCreateUser={store.createUser}
+                      onCreateDriver={store.createDriver}
+                      onUpdateDriver={(id, patch) =>
+                        store.updateDriver(id, patch, { actorDriverId: loggedInDriverId })
+                      }
+                      onResetUserPassword={(id, password, recoveryProofAnswer) =>
+                        store.updateUser(id, { password }, { recoveryProofAnswer })
+                      }
+                      onResetDriverPassword={(id, password, recoveryProofAnswer) =>
+                        store.updateDriver(id, { password }, { recoveryProofAnswer })
+                      }
+                      onToggleOnline={(id, isOnline) =>
+                        store.updateDriver(id, { isOnline }, { actorDriverId: loggedInDriverId })
+                      }
+                      onAcceptRide={(rideId, driver) =>
+                        store.acceptRide(rideId, driver, { actorDriverId: loggedInDriverId })
+                      }
+                      onUpdateRideStatus={(rideId, status) =>
+                        store.updateRideStatus(rideId, status, { actorDriverId: loggedInDriverId })
+                      }
+                      onSubmitWalletTopUp={(input) =>
+                        store.submitWalletTopUp(input, { actorDriverId: loggedInDriverId })
+                      }
+                      onSubmitRideRating={(rideId, byRole, rating, note) =>
+                        store.submitRideRating(rideId, byRole, rating, note, {
+                          actorDriverId: loggedInDriverId,
+                        })
+                      }
+                      onSendRideMessage={(input) =>
+                        store.sendRideMessage(input, { actorDriverId: loggedInDriverId })
+                      }
+                    />
+                  </Suspense>
                 )}
               </div>
             </div>
 
             {/* Desktop Companion Guide (Prevents isolated void on wide screens) */}
             <aside className="relative z-10 hidden xl:flex flex-col w-80 bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+              <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-900">
+                <img
+                  src="/assets/aistudio/1_35591f52.png"
+                  alt="গতি রাইড গ্রামীণ রাইড শেয়ারিং"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-auto object-cover block"
+                />
+              </div>
+
               <div className="flex items-center gap-2.5 text-slate-900">
                 <Smartphone className="w-5 h-5 text-emerald-600" />
                 <h2 className="text-sm font-bold">
@@ -232,22 +311,24 @@ function GotiRideApp() {
               <div className="border-t border-slate-100 pt-3 space-y-2.5 text-xs">
                 <div>
                   <div className="font-bold text-slate-800">১. অ্যাডমিন লগইন (Admin)</div>
-                  <div className="font-mono-nums text-slate-500">ID: admin · Pass: 1234</div>
+                  <div className="font-mono-nums text-slate-500">
+                    ID: admin · হ্যাশড পাসওয়ার্ড দ্বারা সুরক্ষিত
+                  </div>
                 </div>
                 <div>
                   <div className="font-bold text-slate-800">২. ডেমো যাত্রী (Passenger)</div>
                   <div className="font-mono-nums text-slate-500">
-                    Phone: 01711223344 · Pass: 1234
+                    Phone: 01711223344 (দ্রুত লগইন বাটন)
                   </div>
                 </div>
                 <div>
                   <div className="font-bold text-slate-800">৩. ডেমো রাইডার (Drivers)</div>
                   <div className="text-slate-500 space-y-0.5 font-mono-nums text-[11px]">
-                    <div>মটরবাইক: 01811223344 / 1234</div>
-                    <div>ইজিবাইক: 01822334455 / 1234</div>
-                    <div>ভ্যান: 01833445566 / 1234</div>
-                    <div>প্রাইভেট কার: 01844556677 / 1234</div>
-                    <div>এ্যাম্বুলেন্স: 01855667788 / 1234</div>
+                    <div>মটরবাইক: 01811223344</div>
+                    <div>ইজিবাইক: 01822334455</div>
+                    <div>ভ্যান: 01833445566</div>
+                    <div>প্রাইভেট কার: 01844556677</div>
+                    <div>এ্যাম্বুলেন্স: 01855667788</div>
                   </div>
                 </div>
               </div>

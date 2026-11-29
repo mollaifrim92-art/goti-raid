@@ -27,7 +27,7 @@ export const OfflineIndicator: React.FC = () => {
       className="fixed bottom-4 left-4 z-50 inline-flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg"
     >
       <WifiOff className="w-4 h-4 shrink-0" />
-      <span>অফলাইন মোড · Cached data active</span>
+      <span>অফলাইন মোড — সংরক্ষিত তথ্য ব্যবহৃত হচ্ছে</span>
     </div>
   );
 };
