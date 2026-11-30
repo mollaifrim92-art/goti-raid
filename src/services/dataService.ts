@@ -243,20 +243,20 @@ async function seedFirestoreIfEmpty() {
       getDocs(query(collection(db, 'commission_payments'), where('createdAt', '>', 0))),
     ]);
 
-    const writes: Promise<void>[] = [];
+    const primaryWrites: Promise<void>[] = [];
 
     if (usersSnap.empty) {
       for (const u of DEFAULT_USERS) {
-        writes.push(setDoc(doc(db, 'users', u.id), u));
+        primaryWrites.push(setDoc(doc(db, 'users', u.id), u));
       }
     }
     if (driversSnap.empty) {
       for (const d of DEFAULT_DRIVERS) {
-        writes.push(setDoc(doc(db, 'drivers', d.id), d));
+        primaryWrites.push(setDoc(doc(db, 'drivers', d.id), d));
       }
     }
     if (!fzSnap.exists()) {
-      writes.push(
+      primaryWrites.push(
         setDoc(doc(db, 'fares_zones', DEFAULT_FARES_ZONES.id), {
           ...DEFAULT_FARES_ZONES,
           updatedAt: Date.now(),
@@ -265,7 +265,7 @@ async function seedFirestoreIfEmpty() {
     } else {
       const existingFz = fzSnap.data() as FaresZonesConfig;
       if (needsNarail39Upgrade(existingFz.zones)) {
-        writes.push(
+        primaryWrites.push(
           setDoc(doc(db, 'fares_zones', 'default'), {
             ...normalizeFaresZones(existingFz),
             id: 'default',
@@ -276,18 +276,40 @@ async function seedFirestoreIfEmpty() {
         );
       }
     }
+
+    const existingRemoteLocations = locationsSnap.docs.map((d) => d.data() as CustomLocation);
+    const missingSeedLocations = findMissingSeedLocations(existingRemoteLocations);
+    for (const loc of missingSeedLocations) {
+      primaryWrites.push(setDoc(doc(db, 'locations', loc.id), loc));
+    }
+
+    const BATCH_SIZE = 25;
+    for (let i = 0; i < primaryWrites.length; i += BATCH_SIZE) {
+      await Promise.all(primaryWrites.slice(i, i + BATCH_SIZE));
+    }
+
+    const secondaryWrites: Promise<void>[] = [];
+
     if (ridesSnap.empty) {
       for (const r of DEFAULT_RIDES) {
         const rideDocRef = doc(db, 'rides', r.id);
-        writes.push(
+        secondaryWrites.push(
           (async () => {
+            const {
+              commissionAmount: _ca,
+              commissionDeducted: _cd,
+              commissionRate: _cr,
+              commissionMode: _cm,
+              ...baseRide
+            } = r;
             await setDoc(rideDocRef, {
-              ...r,
+              ...baseRide,
               driverId: '',
               driverName: '',
               driverPhone: '',
               driverVehicleNumber: '',
               status: 'searching',
+              updatedAt: baseRide.createdAt,
             });
             if (r.status !== 'searching') {
               await updateDoc(rideDocRef, {
@@ -296,10 +318,16 @@ async function seedFirestoreIfEmpty() {
                 driverPhone: r.driverPhone || '',
                 driverVehicleNumber: r.driverVehicleNumber || '',
                 status: 'accepted',
-                updatedAt: r.updatedAt - 300,
+                updatedAt: Math.max(baseRide.createdAt, r.updatedAt - 300),
               });
-              await updateDoc(rideDocRef, { status: 'arrived', updatedAt: r.updatedAt - 200 });
-              await updateDoc(rideDocRef, { status: 'on_trip', updatedAt: r.updatedAt - 100 });
+              await updateDoc(rideDocRef, {
+                status: 'arrived',
+                updatedAt: Math.max(baseRide.createdAt, r.updatedAt - 200),
+              });
+              await updateDoc(rideDocRef, {
+                status: 'on_trip',
+                updatedAt: Math.max(baseRide.createdAt, r.updatedAt - 100),
+              });
               await updateDoc(rideDocRef, {
                 status: 'completed',
                 commissionRate: r.commissionRate ?? DEFAULT_COMMISSION_RATE,
@@ -314,22 +342,15 @@ async function seedFirestoreIfEmpty() {
         );
       }
     }
-    const existingRemoteLocations = locationsSnap.docs.map((d) => d.data() as CustomLocation);
-    const missingSeedLocations = findMissingSeedLocations(existingRemoteLocations);
-    for (const loc of missingSeedLocations) {
-      writes.push(setDoc(doc(db, 'locations', loc.id), loc));
-    }
+
     if (commPaySnap.empty) {
       for (const cp of DEFAULT_COMMISSION_PAYMENTS) {
-        writes.push(setDoc(doc(db, 'commission_payments', cp.id), cp));
+        secondaryWrites.push(setDoc(doc(db, 'commission_payments', cp.id), cp));
       }
     }
 
-    if (writes.length > 0) {
-      const BATCH_SIZE = 25;
-      for (let i = 0; i < writes.length; i += BATCH_SIZE) {
-        await Promise.all(writes.slice(i, i + BATCH_SIZE));
-      }
+    for (let i = 0; i < secondaryWrites.length; i += BATCH_SIZE) {
+      await Promise.all(secondaryWrites.slice(i, i + BATCH_SIZE));
     }
   } catch (err) {
     console.warn('Firestore initial seed check error:', err);

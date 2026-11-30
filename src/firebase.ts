@@ -11,17 +11,63 @@ import rawFirebaseConfig from '../firebase-applet-config.json';
 
 const env = import.meta.env || ({} as Record<string, string | undefined>);
 
-const firebaseConfig = {
-  apiKey: env.VITE_FIREBASE_API_KEY || rawFirebaseConfig.apiKey,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || rawFirebaseConfig.authDomain,
-  projectId: env.VITE_FIREBASE_PROJECT_ID || rawFirebaseConfig.projectId,
-  firestoreDatabaseId:
-    env.VITE_FIREBASE_DATABASE_ID || rawFirebaseConfig.firestoreDatabaseId,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || rawFirebaseConfig.storageBucket,
-  messagingSenderId:
-    env.VITE_FIREBASE_MESSAGING_SENDER_ID || rawFirebaseConfig.messagingSenderId,
-  appId: env.VITE_FIREBASE_APP_ID || rawFirebaseConfig.appId,
-};
+function sanitizeEnvVal(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let val = raw.trim();
+  // Strip accidental trailing commas and wrapping quotes from copy-pasted JSON snippets
+  if (val.endsWith(',')) val = val.slice(0, -1).trim();
+  if (
+    (val.startsWith('"') && val.endsWith('"')) ||
+    (val.startsWith("'") && val.endsWith("'"))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  if (val.endsWith(',')) val = val.slice(0, -1).trim();
+  return val;
+}
+
+function isValidConfigValue(val: string | undefined, placeholder: string): boolean {
+  if (!val) return false;
+  const trimmed = val.trim();
+  return (
+    Boolean(trimmed) &&
+    !trimmed.includes(placeholder) &&
+    !trimmed.includes('remixed-project-id')
+  );
+}
+
+const rawHasValidConfig =
+  isValidConfigValue(rawFirebaseConfig?.apiKey, 'YOUR_API_KEY') &&
+  isValidConfigValue(rawFirebaseConfig?.projectId, 'YOUR_PROJECT_ID');
+
+const envDbId = sanitizeEnvVal(env.VITE_FIREBASE_DATABASE_ID);
+const safeEnvDbId =
+  envDbId && !envDbId.startsWith('http://') && !envDbId.startsWith('https://')
+    ? envDbId
+    : '';
+
+const firebaseConfig = rawHasValidConfig
+  ? {
+      apiKey: rawFirebaseConfig.apiKey,
+      authDomain: rawFirebaseConfig.authDomain,
+      projectId: rawFirebaseConfig.projectId,
+      firestoreDatabaseId: rawFirebaseConfig.firestoreDatabaseId,
+      storageBucket: rawFirebaseConfig.storageBucket,
+      messagingSenderId: rawFirebaseConfig.messagingSenderId,
+      appId: rawFirebaseConfig.appId,
+    }
+  : {
+      apiKey: sanitizeEnvVal(env.VITE_FIREBASE_API_KEY) || rawFirebaseConfig.apiKey,
+      authDomain: sanitizeEnvVal(env.VITE_FIREBASE_AUTH_DOMAIN) || rawFirebaseConfig.authDomain,
+      projectId: sanitizeEnvVal(env.VITE_FIREBASE_PROJECT_ID) || rawFirebaseConfig.projectId,
+      firestoreDatabaseId: safeEnvDbId || rawFirebaseConfig.firestoreDatabaseId,
+      storageBucket:
+        sanitizeEnvVal(env.VITE_FIREBASE_STORAGE_BUCKET) || rawFirebaseConfig.storageBucket,
+      messagingSenderId:
+        sanitizeEnvVal(env.VITE_FIREBASE_MESSAGING_SENDER_ID) ||
+        rawFirebaseConfig.messagingSenderId,
+      appId: sanitizeEnvVal(env.VITE_FIREBASE_APP_ID) || rawFirebaseConfig.appId,
+    };
 
 export enum OperationType {
   CREATE = 'create',
