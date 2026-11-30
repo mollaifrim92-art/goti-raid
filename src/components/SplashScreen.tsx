@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import gotiRideSplashImg from '../assets/images/goti_ride_splash_1795889094872.jpg';
 
 interface SplashScreenProps {
   onContinue: () => void;
@@ -37,29 +36,47 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
   return (
     <div
-      className={`relative w-full h-full overflow-hidden bg-amber-50 transition-opacity duration-300 ${
+      className={`relative w-full h-full overflow-hidden bg-[#0b5e43] flex flex-col justify-between p-6 transition-opacity duration-300 ${
         fading ? 'opacity-0' : 'opacity-100'
       }`}
     >
-      {/* Full-bleed responsive splash illustration (centered logo + winding rural road) */}
-      <img
-        src={gotiRideSplashImg}
-        alt="গতি রাইড · Goti Ride rural Bangladesh splash screen illustration"
-        referrerPolicy="no-referrer"
-        className="absolute inset-0 w-full h-full object-cover object-center select-none"
-      />
+      {/* Subtle radial glow behind the centered GOTI RIDE emblem */}
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_40%,rgba(52,211,153,0.28),rgba(11,94,67,0.92)_62%,#063d2b_100%)]" />
 
-      {/* Subtle bottom gradient bar only (leaves centered emblem and vehicles unobstructed) */}
-      <div className="absolute inset-x-0 bottom-0 p-5 pt-12 bg-gradient-to-t from-slate-950/75 via-slate-950/35 to-transparent flex flex-col items-center gap-3">
-        <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-white text-[11px] font-semibold tracking-wide">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span>যশোর · খুলনা · নড়াইল গ্রামীণ রাইড শেয়ার</span>
+      {/* Top Service Pill */}
+      <div className="relative z-10 flex justify-center pt-4">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-white text-[11px] font-semibold tracking-wide">
+          <span className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse" />
+          <span>নড়াইল · যশোর · খুলনা · গোপালগঞ্জ</span>
+        </div>
+      </div>
+
+      {/* Centered GOTI RIDE Logo Hero */}
+      <div className="relative z-10 flex flex-col items-center text-center gap-4 my-auto">
+        <div className="w-44 h-44 sm:w-48 sm:h-48 rounded-[2.2rem] p-1 bg-white/10 shadow-2xl shadow-black/40 ring-1 ring-white/20 flex items-center justify-center">
+          <img
+            src="/icon.png"
+            alt="GOTI RIDE · গতি রাইড লোগো"
+            className="w-full h-full object-contain rounded-[1.95rem] select-none"
+          />
         </div>
 
+        <div className="space-y-1.5 max-w-[260px]">
+          <h1 className="text-2xl font-extrabold tracking-tight text-white">
+            গতি রাইড · GOTI RIDE
+          </h1>
+          <p className="text-xs font-medium text-emerald-100/90 leading-relaxed">
+            ভ্যান, ইজিবাইক, মটরবাইক, প্রাইভেট কার ও এ্যাম্বুলেন্স — হাতের মুঠোয় নিরাপদ যাত্রা
+          </p>
+        </div>
+      </div>
+
+      {/* Bottom Enter CTA */}
+      <div className="relative z-10 flex flex-col items-center gap-2 pb-2">
         <button
           type="button"
           onClick={handleEnterNow}
-          className="w-full max-w-[260px] h-11 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-bold text-sm shadow-lg shadow-emerald-950/30 inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+          className="w-full max-w-[260px] h-12 rounded-2xl bg-white hover:bg-emerald-50 active:scale-[0.99] text-[#0b5e43] font-extrabold text-sm shadow-lg shadow-black/25 inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
         >
           <span>শুরু করুন</span>
           <ArrowRight className="w-4 h-4" />

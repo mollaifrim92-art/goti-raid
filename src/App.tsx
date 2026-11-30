@@ -1,5 +1,5 @@
 import { Suspense, lazy, useState } from 'react';
-import { Car, Navigation, ShieldCheck, Smartphone, User } from 'lucide-react';
+import { Car, ShieldCheck, Smartphone, User } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 const AdminPortal = lazy(() =>
@@ -52,9 +52,11 @@ function GotiRideApp() {
           title="গতি রাইড স্প্ল্যাশ স্ক্রিন দেখুন"
           className="flex items-center gap-2 shrink-0 cursor-pointer group"
         >
-          <div className="w-8 h-8 rounded-xl bg-emerald-600 group-hover:bg-emerald-700 text-white flex items-center justify-center transition-colors">
-            <Navigation className="w-4 h-4" />
-          </div>
+          <img
+            src="/icon.png"
+            alt="GOTI RIDE"
+            className="w-9 h-9 rounded-xl object-contain shrink-0 shadow-xs group-hover:scale-105 transition-transform"
+          />
           <span className="text-base font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
             গতি রাইড
           </span>

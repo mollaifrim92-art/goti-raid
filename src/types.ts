@@ -40,6 +40,9 @@ export interface Driver {
   recoveryPinHash?: string;
   vehicleType: VehicleType;
   vehicleNumber: string;
+  nidNumber?: string;
+  serviceArea?: string;
+  adminNote?: string;
   vehicleModel?: string;
   licenseNumber?: string;
   seatCapacity?: string;

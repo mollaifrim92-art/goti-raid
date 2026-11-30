@@ -14,6 +14,7 @@ import {
   Eye,
   FileJson,
   FileSpreadsheet,
+  KeyRound,
   Loader2,
   LocateFixed,
   Lock,
@@ -38,6 +39,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import {
   AMBULANCE_CATEGORIES,
   calculateCommissionAmount,
@@ -55,9 +57,10 @@ import {
   DEFAULT_REQUIRE_RIDER_APPROVAL,
   getDriverWalletBalance,
   SECURITY_QUESTIONS,
+  SERVICE_AREAS,
   VEHICLE_TYPES,
 } from '../data/seedData';
-import { firebaseConfig } from '../firebase';
+import { auth, firebaseConfig } from '../firebase';
 import {
   isHashedPassword,
   isValidMobilePhone,
@@ -70,14 +73,18 @@ import {
   claimInitialAdminPassword,
   clearAuthFailures,
   getExpectedAdminUsername,
+  hasAdminRecoveryPin,
   isAdminPasswordConfigured,
   isEnvAdminPasswordActive,
   isValidAdminSession,
   issueAdminSessionToken,
   recordAuthFailure,
+  resetAdminPasswordWithOwnerAuth,
+  resetAdminPasswordWithRecovery,
   revokeAdminSession,
   sanitizeText,
   updateAdminPasswordHash,
+  updateAdminRecoveryPin,
   verifyAdminCredentials,
 } from '../utils/securityUtils';
 import {
@@ -138,7 +145,10 @@ interface AdminPortalProps {
     phone: string;
     password: string;
     vehicleType: VehicleType;
-    vehicleNumber: string;
+    vehicleNumber?: string;
+    nidNumber?: string;
+    serviceArea?: string;
+    adminNote?: string;
     vehicleModel?: string;
     licenseNumber?: string;
     seatCapacity?: string;
@@ -163,6 +173,9 @@ interface AdminPortalProps {
         | 'recoveryPinHash'
         | 'vehicleType'
         | 'vehicleNumber'
+        | 'nidNumber'
+        | 'serviceArea'
+        | 'adminNote'
         | 'vehicleModel'
         | 'licenseNumber'
         | 'seatCapacity'
@@ -256,15 +269,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [loginError, setLoginError] = useState('');
   const [adminBusy, setAdminBusy] = useState(false);
 
+  const [adminAuthMode, setAdminAuthMode] = useState<'login' | 'forgot'>('login');
+  const [forgotMethod, setForgotMethod] = useState<'pin' | 'google'>(() =>
+    hasAdminRecoveryPin() ? 'pin' : 'google'
+  );
+  const [forgotUsername, setForgotUsername] = useState(() => getExpectedAdminUsername());
+  const [forgotPin, setForgotPin] = useState('');
+  const [forgotNewPass, setForgotNewPass] = useState('');
+  const [forgotConfirmPass, setForgotConfirmPass] = useState('');
+  const [forgotNewRecoveryPin, setForgotNewRecoveryPin] = useState('');
+  const [forgotError, setForgotError] = useState('');
+  const [forgotNotice, setForgotNotice] = useState('');
+  const [googleVerifiedEmail, setGoogleVerifiedEmail] = useState<string | null>(null);
+  const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
+
   const [setupUsername, setSetupUsername] = useState(() => getExpectedAdminUsername());
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirm, setSetupConfirm] = useState('');
+  const [setupRecoveryPin, setSetupRecoveryPin] = useState('');
   const [setupError, setSetupError] = useState('');
 
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
   const [adminPassError, setAdminPassError] = useState('');
   const [adminPassNotice, setAdminPassNotice] = useState('');
+  const [newAdminRecoveryPin, setNewAdminRecoveryPin] = useState('');
+  const [adminPinError, setAdminPinError] = useState('');
+  const [adminPinNotice, setAdminPinNotice] = useState('');
 
   const [tab, setTab] = useState<
     'rides' | 'passengers' | 'drivers' | 'fares' | 'wallet' | 'locations' | 'zones' | 'publish'
@@ -276,6 +307,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [driverStatusFilter, setDriverStatusFilter] = useState<'all' | DriverStatus>('all');
   const [driverVehicleFilter, setDriverVehicleFilter] = useState<'all' | VehicleType>('all');
   const [selectedDriverDetailId, setSelectedDriverDetailId] = useState<string | null>(null);
+  const [detailAdminNote, setDetailAdminNote] = useState('');
+  const [detailPayOpen, setDetailPayOpen] = useState(false);
+  const [detailPayAmount, setDetailPayAmount] = useState('');
+  const [detailPayMethod, setDetailPayMethod] = useState<PaymentMethod>('Cash');
+  const [detailPayNote, setDetailPayNote] = useState('');
+  const [detailPayBusy, setDetailPayBusy] = useState(false);
+  const [detailPayError, setDetailPayError] = useState('');
   const [isAddRiderModalOpen, setIsAddRiderModalOpen] = useState(false);
   const [driverFormError, setDriverFormError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -291,6 +329,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [driverForm, setDriverForm] = useState<{
     name: string;
     phone: string;
+    nidNumber: string;
+    serviceArea: string;
     password: string;
     recoveryAnswer: string;
     vehicleType: VehicleType;
@@ -306,6 +346,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }>({
     name: '',
     phone: '',
+    nidNumber: '',
+    serviceArea: SERVICE_AREAS[0],
     password: '',
     recoveryAnswer: '',
     vehicleType: 'মটরবাইক',
@@ -635,9 +677,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const driverFinancialSummaries = useMemo(() => {
     return drivers.map((d) => {
-      const driverCompleted = rides.filter(
-        (r) => r.driverId === d.id && r.status === 'completed'
-      );
+      const driverCompleted = rides
+        .filter((r) => r.driverId === d.id && r.status === 'completed')
+        .sort((a, b) => b.updatedAt - a.updatedAt);
       const totalEarned = driverCompleted.reduce((sum, r) => sum + r.fare, 0);
       const totalCommissionPayable = driverCompleted.reduce(
         (sum, r) =>
@@ -652,12 +694,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               )),
         0
       );
-      const totalCommissionPaid = commissionPayments
+      const payments = commissionPayments
         .filter((cp) => cp.driverId === d.id)
-        .reduce((sum, cp) => sum + cp.amount, 0);
+        .sort((a, b) => b.paidAt - a.paidAt);
+      const totalCommissionPaid = payments.reduce((sum, cp) => sum + cp.amount, 0);
       const remainingDue = Math.max(0, totalCommissionPayable - totalCommissionPaid);
       return {
         driver: d,
+        completedTrips: driverCompleted,
+        payments,
         completedCount: driverCompleted.length,
         totalEarned,
         totalCommissionPayable,
@@ -673,6 +718,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     stats.commissionMode,
     stats.fixedCommissionAmount,
   ]);
+
+  const driverFinancialMap = useMemo(() => {
+    const map = new Map<string, (typeof driverFinancialSummaries)[number]>();
+    for (const item of driverFinancialSummaries) {
+      map.set(item.driver.id, item);
+    }
+    return map;
+  }, [driverFinancialSummaries]);
+
+  React.useEffect(() => {
+    if (selectedDriverDetail) {
+      setDetailAdminNote(selectedDriverDetail.adminNote || '');
+      const summary = driverFinancialMap.get(selectedDriverDetail.id);
+      setDetailPayOpen(false);
+      setDetailPayAmount(
+        String(summary && summary.remainingDue > 0 ? summary.remainingDue : 50)
+      );
+      setDetailPayMethod('Cash');
+      setDetailPayNote('');
+      setDetailPayError('');
+    }
+  }, [selectedDriverDetailId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleAdminLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -727,14 +794,123 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setSetupError('নতুন পাসওয়ার্ড ও নিশ্চিত পাসওয়ার্ড মেলেনি।');
       return;
     }
+    if (setupRecoveryPin.trim().length < 4) {
+      setSetupError('পাসওয়ার্ড রিসেটের জন্য কমপক্ষে ৪ অক্ষরের একটি রিকভারি পিন দিন।');
+      return;
+    }
     setAdminBusy(true);
     try {
-      const token = await claimInitialAdminPassword(setupUsername, setupPassword);
+      const token = await claimInitialAdminPassword(
+        setupUsername,
+        setupPassword,
+        setupRecoveryPin
+      );
       setSetupPassword('');
       setSetupConfirm('');
+      setSetupRecoveryPin('');
       onAdminAuthenticated(token);
     } catch (err) {
       setSetupError(err instanceof Error ? err.message : 'অ্যাডমিন পাসওয়ার্ড সেট করা যায়নি।');
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  async function handleAdminForgotResetWithPin(e: React.FormEvent) {
+    e.preventDefault();
+    setForgotError('');
+    setForgotNotice('');
+    const cleanUser = sanitizeText(forgotUsername, 64);
+    const lock = checkAuthLockout('admin_login', cleanUser);
+    if (lock.locked) {
+      setForgotError(
+        `অতিরিক্ত ভুল প্রচেষ্টার কারণে লক করা হয়েছে। ${lock.remainingSeconds} সেকেন্ড পর চেষ্টা করুন।`
+      );
+      return;
+    }
+    if (forgotNewPass !== forgotConfirmPass) {
+      setForgotError('নতুন পাসওয়ার্ড ও নিশ্চিত পাসওয়ার্ড মেলেনি।');
+      return;
+    }
+    setAdminBusy(true);
+    try {
+      const token = await resetAdminPasswordWithRecovery(cleanUser, forgotPin, forgotNewPass);
+      clearAuthFailures('admin_login', cleanUser);
+      setForgotPin('');
+      setForgotNewPass('');
+      setForgotConfirmPass('');
+      setAdminAuthMode('login');
+      onAdminAuthenticated(token);
+      showExportToast('অ্যাডমিন পাসওয়ার্ড সফলভাবে রিসেট ও লগইন হয়েছে!');
+    } catch (err) {
+      const fail = recordAuthFailure('admin_login', cleanUser);
+      const baseMsg = err instanceof Error ? err.message : 'পাসওয়ার্ড রিসেট করা যায়নি।';
+      setForgotError(
+        fail.locked
+          ? `৫ বার ভুল চেষ্টা! নিরাপত্তার জন্য ${fail.remainingSeconds} সেকেন্ড অপেক্ষা করুন।`
+          : `${baseMsg} (${fail.attemptsLeft} বার চেষ্টা বাকি)`
+      );
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  async function handleVerifyGoogleAdmin() {
+    setForgotError('');
+    setForgotNotice('');
+    if (!auth) {
+      setForgotError('Firebase Authentication অনুপলব্ধ। রিকভারি পিন দিয়ে চেষ্টা করুন।');
+      return;
+    }
+    setGoogleAuthBusy(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, provider);
+      const email = (result.user?.email || '').toLowerCase();
+      if (!result.user?.emailVerified || email !== 'mollaifrim92@gmail.com') {
+        setForgotError(
+          `দুঃখিত, শুধুমাত্র অনুমোদিত অ্যাডমিন Google অ্যাকাউন্ট (mollaifrim92@gmail.com) দিয়ে রিসেট করা যাবে। বর্তমান অ্যাকাউন্ট: ${email || 'অজানা'}`
+        );
+        return;
+      }
+      setGoogleVerifiedEmail(email);
+      setForgotNotice('Google অ্যাডমিন অ্যাকাউন্ট যাচাই সফল হয়েছে! এখন নিচে নতুন পাসওয়ার্ড সেট করুন।');
+    } catch (err) {
+      setForgotError(
+        err instanceof Error ? `Google যাচাই ব্যর্থ: ${err.message}` : 'Google যাচাই করা যায়নি।'
+      );
+    } finally {
+      setGoogleAuthBusy(false);
+    }
+  }
+
+  async function handleAdminGoogleReset(e: React.FormEvent) {
+    e.preventDefault();
+    setForgotError('');
+    if (!googleVerifiedEmail) {
+      setForgotError('প্রথমে Google অ্যাডমিন অ্যাকাউন্ট দিয়ে যাচাই করুন।');
+      return;
+    }
+    if (forgotNewPass !== forgotConfirmPass) {
+      setForgotError('নতুন পাসওয়ার্ড ও নিশ্চিত পাসওয়ার্ড মেলেনি।');
+      return;
+    }
+    setAdminBusy(true);
+    try {
+      const token = await resetAdminPasswordWithOwnerAuth(
+        forgotNewPass,
+        forgotNewRecoveryPin.trim() || undefined
+      );
+      setGoogleVerifiedEmail(null);
+      setForgotNewPass('');
+      setForgotConfirmPass('');
+      setForgotNewRecoveryPin('');
+      setAdminAuthMode('login');
+      onAdminAuthenticated(token);
+      showExportToast('Google অ্যাডমিন যাচাইয়ের মাধ্যমে পাসওয়ার্ড রিসেট হয়েছে!');
+    } catch (err) {
+      setForgotError(err instanceof Error ? err.message : 'পাসওয়ার্ড রিসেট করা যায়নি।');
     } finally {
       setAdminBusy(false);
     }
@@ -760,6 +936,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setAdminPassNotice('অ্যাডমিন পাসওয়ার্ড হ্যাশ নিরাপদে আপডেট হয়েছে।');
     } catch (err) {
       setAdminPassError(err instanceof Error ? err.message : 'পাসওয়ার্ড পরিবর্তন করা যায়নি।');
+    }
+  }
+
+  async function handleUpdateAdminRecoveryPin(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ensureAdminSession()) return;
+    setAdminPinError('');
+    setAdminPinNotice('');
+    try {
+      await updateAdminRecoveryPin(newAdminRecoveryPin);
+      setNewAdminRecoveryPin('');
+      setAdminPinNotice('অ্যাডমিন রিকভারি পিন নিরাপদে সেভ হয়েছে! এখন পাসওয়ার্ড ভুলে গেলে এটি দিয়ে রিসেট করতে পারবেন।');
+    } catch (err) {
+      setAdminPinError(err instanceof Error ? err.message : 'রিকভারি পিন সেভ করা যায়নি।');
     }
   }
 
@@ -797,6 +987,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
     const cleanName = sanitizeText(driverForm.name, 100);
     const cleanPhone = normalizePhoneInput(sanitizeText(driverForm.phone, 32));
+    const cleanNid = sanitizeText(driverForm.nidNumber, 32);
+    const cleanServiceArea = sanitizeText(driverForm.serviceArea, 64);
     const cleanPlate = sanitizeText(driverForm.vehicleNumber, 64);
     const cleanModel = sanitizeText(driverForm.vehicleModel, 100);
     const cleanLicense = sanitizeText(driverForm.licenseNumber, 64);
@@ -808,6 +1000,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     );
     const cleanRecovery = sanitizeText(driverForm.recoveryAnswer, 64);
 
+    const isLightVehicle =
+      driverForm.vehicleType === 'ভ্যান' || driverForm.vehicleType === 'ইজিবাইক';
+    const isBike = driverForm.vehicleType === 'মটরবাইক';
+    const isCar = driverForm.vehicleType === 'প্রাইভেট কার';
+    const isAmbulance = driverForm.vehicleType === 'এ্যাম্বুলেন্স';
+
     if (cleanName.length < 2) {
       setDriverFormError('রাইডারের সঠিক নাম লিখুন।');
       return;
@@ -816,27 +1014,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setDriverFormError('সঠিক মোবাইল নম্বর দিন (যেমন: 01811223344)।');
       return;
     }
-    if (cleanPlate.length < 2) {
+    if (!editingDriverId && cleanNid.length < 8) {
+      setDriverFormError('সঠিক এনআইডি / জাতীয় পরিচয়পত্র নম্বর লিখুন (কমপক্ষে ৮ অক্ষর)।');
+      return;
+    }
+    if (!isLightVehicle && cleanPlate.length < 2) {
       setDriverFormError('গাড়ির নম্বর প্লেট লিখুন।');
       return;
     }
 
-    const isBike = driverForm.vehicleType === 'মটরবাইক';
-    const isCar = driverForm.vehicleType === 'প্রাইভেট কার';
-    const isAmbulance = driverForm.vehicleType === 'এ্যাম্বুলেন্স';
-
     if (isBike) {
-      if (cleanModel.length < 2 || cleanLicense.length < 3) {
-        setDriverFormError('মটরবাইকের মডেল ও ড্রাইভিং লাইসেন্স/আইডি নম্বর লিখুন।');
+      if (cleanModel.length < 2) {
+        setDriverFormError('মটরবাইকের মডেল ও ব্র্যান্ড লিখুন।');
         return;
       }
     } else if (isCar) {
-      if (cleanModel.length < 2 || cleanSeat.length < 1 || cleanLicense.length < 3) {
-        setDriverFormError('প্রাইভেট কারের মডেল, আসন সংখ্যা ও লাইসেন্স/রেজিঃ নম্বর লিখুন।');
+      if (cleanModel.length < 2 || cleanSeat.length < 1) {
+        setDriverFormError('প্রাইভেট কারের মডেল ও আসন সংখ্যা লিখুন।');
         return;
       }
     } else if (isAmbulance) {
-      if (cleanAmbCat.length < 2 || cleanHospital.length < 2 || !isValidMobilePhone(cleanEmergencyPhone)) {
+      if (
+        cleanAmbCat.length < 2 ||
+        cleanHospital.length < 2 ||
+        !isValidMobilePhone(cleanEmergencyPhone)
+      ) {
         setDriverFormError('এ্যাম্বুলেন্সের ধরন, হাসপাতাল/সার্ভিসের নাম এবং জরুরি যোগাযোগ নম্বর দিন।');
         return;
       }
@@ -849,8 +1051,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
 
     const vehicleExtras = {
-      vehicleModel: isBike || isCar || cleanModel ? cleanModel : '',
-      licenseNumber: cleanLicense,
+      vehicleModel: isBike || isCar || (!isLightVehicle && cleanModel) ? cleanModel : '',
+      licenseNumber: isLightVehicle ? '' : cleanLicense,
       seatCapacity: isCar ? cleanSeat : '',
       ambulanceCategory: isAmbulance ? cleanAmbCat : '',
       hospitalName: isAmbulance ? cleanHospital : '',
@@ -863,6 +1065,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           Driver,
           | 'name'
           | 'phone'
+          | 'nidNumber'
+          | 'serviceArea'
           | 'password'
           | 'vehicleType'
           | 'vehicleNumber'
@@ -877,6 +1081,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       > & { recoveryAnswer?: string; securityQuestion?: string } = {
         name: cleanName,
         phone: cleanPhone,
+        nidNumber: cleanNid,
+        serviceArea: cleanServiceArea,
         vehicleType: driverForm.vehicleType,
         vehicleNumber: cleanPlate,
         walletBalance: Math.round(parsedWallet),
@@ -908,6 +1114,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       const created = await onCreateDriver({
         name: cleanName,
         phone: cleanPhone,
+        nidNumber: cleanNid,
+        serviceArea: cleanServiceArea,
         password: driverForm.password.trim(),
         vehicleType: driverForm.vehicleType,
         vehicleNumber: cleanPlate,
@@ -925,6 +1133,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setDriverForm({
       name: '',
       phone: '',
+      nidNumber: '',
+      serviceArea: SERVICE_AREAS[0],
       password: '',
       recoveryAnswer: '',
       vehicleType: 'মটরবাইক',
@@ -1344,6 +1554,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         'ID',
         'Name',
         'Phone',
+        'NIDNumber',
+        'ServiceArea',
         'PasswordStatus',
         'VehicleType',
         'VehicleNumber',
@@ -1353,29 +1565,44 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         'AmbulanceCategory',
         'HospitalName',
         'EmergencyContactPhone',
+        'CompletedTrips',
+        'TotalEarningsBDT',
+        'TotalCommissionBDT',
+        'CommissionPaidBDT',
+        'CommissionDueBDT',
         'Status',
         'IsOnline',
         'CreatedAt',
       ],
-      drivers.map((d) => [
-        d.id,
-        d.name,
-        d.phone,
-        isHashedPassword(d.password) ? 'Protected' : 'Migrating',
-        d.vehicleType,
-        d.vehicleNumber,
-        d.vehicleModel || '',
-        d.licenseNumber || '',
-        d.seatCapacity || '',
-        d.ambulanceCategory || '',
-        d.hospitalName || '',
-        d.emergencyContactPhone || '',
-        d.status,
-        d.isOnline,
-        new Date(d.createdAt).toISOString(),
-      ])
+      drivers.map((d) => {
+        const fin = driverFinancialMap.get(d.id);
+        return [
+          d.id,
+          d.name,
+          d.phone,
+          d.nidNumber || '',
+          d.serviceArea || '',
+          isHashedPassword(d.password) ? 'Protected' : 'Migrating',
+          d.vehicleType,
+          d.vehicleNumber,
+          d.vehicleModel || '',
+          d.licenseNumber || '',
+          d.seatCapacity || '',
+          d.ambulanceCategory || '',
+          d.hospitalName || '',
+          d.emergencyContactPhone || '',
+          fin?.completedCount ?? 0,
+          fin?.totalEarned ?? 0,
+          fin?.totalCommissionPayable ?? 0,
+          fin?.totalCommissionPaid ?? 0,
+          fin?.remainingDue ?? 0,
+          d.status,
+          d.isOnline,
+          new Date(d.createdAt).toISOString(),
+        ];
+      })
     );
-    showExportToast('রাইডার তালিকা CSV ডাউনলোড হয়েছে।');
+    showExportToast('রাইডার তালিকা ও কমিশন হিসাব CSV ডাউনলোড হয়েছে।');
   }
 
   function handleDownloadRidesCsv(list: Ride[] = rides) {
@@ -1521,17 +1748,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (filename === 'manifest.json') {
         downloadJsonFile('manifest.json', {
           id: '/',
-          name: 'Goti Ride',
-          short_name: 'Goti Ride',
-          description: 'গতি রাইড (Goti Ride) — স্মার্ট রাইড শেয়ারিং অ্যাপ',
-          theme_color: '#059669',
-          background_color: '#ffffff',
+          name: 'GOTI RIDE',
+          short_name: 'GOTI RIDE',
+          description: 'গতি রাইড (GOTI RIDE) — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
+          theme_color: '#0b5e43',
+          background_color: '#0b5e43',
           display: 'standalone',
           start_url: '/',
           scope: '/',
           icons: [
             { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
             { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+            { src: '/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
             { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
           ],
         });
@@ -1540,9 +1768,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   }
 
-  // --- Admin Login / First-Run Claim Gate ---
+  // --- Admin Login / First-Run Claim / Forgot Password Gate ---
   if (!isAdminAuth) {
     const adminPasswordReady = isAdminPasswordConfigured();
+    const recoveryPinConfigured = hasAdminRecoveryPin();
     if (!adminPasswordReady) {
       return (
         <div className="max-w-md mx-auto my-8 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
@@ -1611,6 +1840,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </div>
 
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                পাসওয়ার্ড রিকভারি পিন · Recovery PIN *
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  value={setupRecoveryPin}
+                  onChange={(e) => setSetupRecoveryPin(e.target.value)}
+                  placeholder="পাসওয়ার্ড ভুলে গেলে রিসেটের জন্য পিন (কমপক্ষে ৪ অক্ষর)"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            </div>
+
             {setupError && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 {setupError}
@@ -1627,8 +1874,261 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </form>
 
           <div className="mt-4 pt-4 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
-            নিরাপত্তার জন্য এই পাসওয়ার্ড সল্টেড SHA-256 হ্যাশ হিসেবে সংরক্ষিত হবে। Netlify প্রোডাকশনে <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> এনভায়রনমেন্ট ভেরিয়েবল সেট করাও সমর্থিত।
+            নিরাপত্তার জন্য এই পাসওয়ার্ড ও রিকভারি পিন সল্টেড SHA-256 হ্যাশ হিসেবে সংরক্ষিত হবে। Netlify প্রোডাকশনে <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> এনভায়রনমেন্ট ভেরিয়েবল সেট করাও সমর্থিত।
           </div>
+        </div>
+      );
+    }
+
+    if (adminAuthMode === 'forgot') {
+      return (
+        <div className="max-w-md mx-auto my-8 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  অ্যাডমিন পাসওয়ার্ড রিসেট
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Forgot Password · রিকভারি পিন বা Google অ্যাকাউন্ট যাচাই
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminAuthMode('login');
+                setForgotError('');
+                setForgotNotice('');
+              }}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              লগইনে ফিরুন
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                setForgotMethod('pin');
+                setForgotError('');
+              }}
+              className={`h-9 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                forgotMethod === 'pin'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              রিকভারি পিন দিয়ে
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setForgotMethod('google');
+                setForgotError('');
+              }}
+              className={`h-9 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                forgotMethod === 'google'
+                  ? 'bg-white text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Google অ্যাডমিন যাচাই
+            </button>
+          </div>
+
+          {forgotMethod === 'pin' ? (
+            !recoveryPinConfigured ? (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5 text-xs text-amber-900">
+                <p className="font-semibold">
+                  এই অ্যাডমিন অ্যাকাউন্টে এখনও রিকভারি পিন সেট করা নেই।
+                </p>
+                <p>
+                  অনুগ্রহ করে &quot;Google অ্যাডমিন যাচাই&quot; পদ্ধতি ব্যবহার করে নতুন পাসওয়ার্ড ও রিকভারি পিন সেট করুন।
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotMethod('google');
+                    setForgotError('');
+                  }}
+                  className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer"
+                >
+                  Google অ্যাডমিন অ্যাকাউন্ট দিয়ে রিসেট করুন →
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleAdminForgotResetWithPin} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    অ্যাডমিন আইডি · Username
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={forgotUsername}
+                    onChange={(e) => setForgotUsername(e.target.value)}
+                    placeholder={getExpectedAdminUsername()}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    অ্যাডমিন রিকভারি পিন · Recovery PIN
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={forgotPin}
+                    onChange={(e) => setForgotPin(e.target.value)}
+                    placeholder="আপনার সেট করা রিকভারি পিন লিখুন"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      নতুন পাসওয়ার্ড (৬+ অক্ষর)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={forgotNewPass}
+                      onChange={(e) => setForgotNewPass(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      নিশ্চিত করুন · Confirm
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={forgotConfirmPass}
+                      onChange={(e) => setForgotConfirmPass(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {forgotError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                    {forgotError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={adminBusy}
+                  className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold text-xs cursor-pointer"
+                >
+                  {adminBusy ? 'যাচাই হচ্ছে...' : 'নতুন পাসওয়ার্ড সেট ও লগইন করুন'}
+                </button>
+              </form>
+            )
+          ) : (
+            <div className="space-y-3.5">
+              {!googleVerifiedEmail ? (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs text-slate-700">
+                  <p className="leading-relaxed">
+                    অ্যাডমিন Google অ্যাকাউন্ট (<span className="font-mono-nums font-semibold">mollaifrim92@gmail.com</span>) দিয়ে সাইন-ইন যাচাই করলে সাথে সাথে নতুন পাসওয়ার্ড ও রিকভারি পিন সেট করতে পারবেন।
+                  </p>
+                  {forgotError && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                      {forgotError}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={googleAuthBusy}
+                    onClick={handleVerifyGoogleAdmin}
+                    className="w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                    <span>
+                      {googleAuthBusy
+                        ? 'Google যাচাই চলছে...'
+                        : 'Google অ্যাডমিন অ্যাকাউন্ট দিয়ে যাচাই করুন'}
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleAdminGoogleReset} className="space-y-3">
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
+                    যাচাইকৃত অ্যাডমিন: {googleVerifiedEmail}
+                  </div>
+                  {forgotNotice && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                      {forgotNotice}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        নতুন পাসওয়ার্ড (৬+ অক্ষর)
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={forgotNewPass}
+                        onChange={(e) => setForgotNewPass(e.target.value)}
+                        placeholder="••••••"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        নিশ্চিত করুন · Confirm
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={forgotConfirmPass}
+                        onChange={(e) => setForgotConfirmPass(e.target.value)}
+                        placeholder="••••••"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      নতুন রিকভারি পিন সেট করুন (ঐচ্ছিক, ৪+ অক্ষর)
+                    </label>
+                    <input
+                      type="text"
+                      value={forgotNewRecoveryPin}
+                      onChange={(e) => setForgotNewRecoveryPin(e.target.value)}
+                      placeholder="ভবিষ্যতের জন্য পিন সেট করুন"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  {forgotError && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                      {forgotError}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={adminBusy}
+                    className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold text-xs cursor-pointer"
+                  >
+                    {adminBusy ? 'সংরক্ষণ হচ্ছে...' : 'পাসওয়ার্ড রিসেট ও প্রবেশ করুন'}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
         </div>
       );
     }
@@ -1636,12 +2136,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return (
       <div className="max-w-md mx-auto my-8 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
+          <img
+            src="/icon.png"
+            alt="GOTI RIDE"
+            className="w-11 h-11 rounded-2xl object-contain shrink-0 shadow-xs"
+          />
           <div>
             <h2 className="text-xl font-bold text-slate-900">অ্যাডমিন প্যানেল · Admin</h2>
-            <p className="text-xs text-slate-500">গতি রাইড সেন্ট্রাল কন্ট্রোল</p>
+            <p className="text-xs text-slate-500">গতি রাইড (GOTI RIDE) সেন্ট্রাল কন্ট্রোল</p>
           </div>
         </div>
 
@@ -1690,6 +2192,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           >
             {adminBusy ? 'যাচাই করা হচ্ছে...' : 'লগইন করুন · Sign In'}
           </button>
+
+          <div className="flex items-center justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setAdminAuthMode('forgot');
+                setForgotMethod(hasAdminRecoveryPin() ? 'pin' : 'google');
+                setForgotError('');
+                setForgotNotice('');
+                setLoginError('');
+              }}
+              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>পাসওয়ার্ড ভুলে গেছেন? · Forgot Password?</span>
+            </button>
+          </div>
         </form>
 
         <div className="mt-4 pt-4 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
@@ -1703,10 +2222,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
       {/* Admin Header + Firestore Connection Status */}
       <header className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900">
-            গতি রাইড · অ্যাডমিন ড্যাশবোর্ড
-          </h2>
+        <div className="flex items-center gap-3">
+          <img
+            src="/icon.png"
+            alt="GOTI RIDE"
+            className="w-10 h-10 rounded-xl object-contain shrink-0 shadow-xs"
+          />
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">
+              গতি রাইড · অ্যাডমিন ড্যাশবোর্ড
+            </h2>
           <div className="flex flex-wrap items-center gap-2 mt-1 text-xs">
             <span
               className={`inline-flex items-center gap-1.5 font-semibold ${
@@ -1726,6 +2251,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </span>
             <span className="text-slate-300">·</span>
             <span className="text-slate-500 font-mono-nums">{connectionNote}</span>
+          </div>
           </div>
         </div>
 
@@ -2474,6 +3000,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
                   />
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      এনআইডি নম্বর · NID {!editingDriverId && '*'}
+                    </label>
+                    <input
+                      type="text"
+                      required={!editingDriverId}
+                      value={driverForm.nidNumber}
+                      onChange={(e) => setDriverForm({ ...driverForm, nidNumber: e.target.value })}
+                      placeholder="1994651401234"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      এলাকা · Service Area
+                    </label>
+                    <select
+                      value={driverForm.serviceArea}
+                      onChange={(e) => setDriverForm({ ...driverForm, serviceArea: e.target.value })}
+                      className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium"
+                    >
+                      {SERVICE_AREAS.map((area) => (
+                        <option key={area} value={area}>
+                          {area}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -2524,16 +3081,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    নম্বর প্লেট / গাড়ি নম্বর · Number Plate
+                    {driverForm.vehicleType === 'ভ্যান' || driverForm.vehicleType === 'ইজিবাইক'
+                      ? 'গাড়ির / বডি নম্বর (ঐচ্ছিক)'
+                      : 'নম্বর প্লেট · Number Plate *'}
                   </label>
                   <input
                     type="text"
-                    required
+                    required={
+                      driverForm.vehicleType !== 'ভ্যান' && driverForm.vehicleType !== 'ইজিবাইক'
+                    }
                     value={driverForm.vehicleNumber}
                     onChange={(e) =>
                       setDriverForm({ ...driverForm, vehicleNumber: e.target.value })
                     }
-                    placeholder="নড়াইল-ল-১২-০০০০"
+                    placeholder={
+                      driverForm.vehicleType === 'ভ্যান' || driverForm.vehicleType === 'ইজিবাইক'
+                        ? 'থাকলে লিখুন, না থাকলে ফাঁকা রাখুন'
+                        : 'নড়াইল-ল-১২-০০০০'
+                    }
                     className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
                   />
                 </div>
@@ -2579,7 +3144,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
                 )}
 
-                {driverForm.vehicleType === 'এ্যাম্বুলেন্স' ? (
+                {driverForm.vehicleType === 'এ্যাম্বুলেন্স' && (
                   <>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -2633,25 +3198,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       />
                     </div>
                   </>
-                ) : (
+                )}
+
+                {driverForm.vehicleType !== 'ভ্যান' && driverForm.vehicleType !== 'ইজিবাইক' && (
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {driverForm.vehicleType === 'মটরবাইক' ||
-                      driverForm.vehicleType === 'প্রাইভেট কার'
-                        ? 'ড্রাইভিং লাইসেন্স / রেজিঃ বা রাইডার আইডি · License / ID *'
-                        : 'ড্রাইভিং লাইসেন্স / রাইডার আইডি (ঐচ্ছিক)'}
+                      ড্রাইভিং লাইসেন্স নম্বর — ঐচ্ছিক (যদি থাকে)
                     </label>
                     <input
                       type="text"
-                      required={
-                        driverForm.vehicleType === 'মটরবাইক' ||
-                        driverForm.vehicleType === 'প্রাইভেট কার'
-                      }
                       value={driverForm.licenseNumber}
                       onChange={(e) =>
                         setDriverForm({ ...driverForm, licenseNumber: e.target.value })
                       }
-                      placeholder="DL-NR-2026-0000"
+                      placeholder="লাইসেন্স না থাকলে ফাঁকা রাখুন"
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
                     />
                   </div>
@@ -2718,6 +3278,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         setDriverForm({
                           name: '',
                           phone: '',
+                          nidNumber: '',
+                          serviceArea: SERVICE_AREAS[0],
                           password: '',
                           recoveryAnswer: '',
                           vehicleType: 'মটরবাইক',
@@ -2861,6 +3423,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         filteredDrivers.map((d) => {
                           const rInfo = driverRatingMap.get(d.id);
                           const avgRating = rInfo ? (rInfo.total / rInfo.count).toFixed(1) : null;
+                          const fin = driverFinancialMap.get(d.id);
+                          const isLight = d.vehicleType === 'ভ্যান' || d.vehicleType === 'ইজিবাইক';
                           return (
                             <tr
                               key={d.id}
@@ -2871,23 +3435,43 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               }
                             >
                               <td className="py-3 px-3.5">
-                                <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                                  <span>{d.name}</span>
-                                  {avgRating && (
-                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-600">
-                                      <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
-                                      {avgRating}
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedDriverDetailId(d.id)}
+                                  className="text-left group cursor-pointer"
+                                >
+                                  <div className="font-semibold text-slate-900 group-hover:text-emerald-700 flex items-center gap-1.5">
+                                    <span className="underline decoration-dotted decoration-slate-300 group-hover:decoration-emerald-500">
+                                      {d.name}
                                     </span>
+                                    {avgRating && (
+                                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-600">
+                                        <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                                        {avgRating}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 font-mono-nums">
+                                    {d.phone}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 mt-0.5">
+                                    নিবন্ধন:{' '}
+                                    <span className="font-mono-nums font-semibold text-slate-700">
+                                      {new Date(d.createdAt).toLocaleDateString('bn-BD')}
+                                    </span>
+                                    {d.serviceArea ? ` · ${d.serviceArea}` : ''}
+                                  </div>
+                                  {d.nidNumber && (
+                                    <div className="text-[10px] text-slate-400 font-mono-nums">
+                                      NID: {d.nidNumber}
+                                    </div>
                                   )}
-                                </div>
-                                <div className="text-[11px] text-slate-500 font-mono-nums">
-                                  {d.phone}
-                                </div>
+                                </button>
                               </td>
                               <td className="py-3 px-3.5">
                                 <div className="font-semibold text-slate-800">{d.vehicleType}</div>
                                 <div className="text-[11px] text-slate-600 font-mono-nums">
-                                  {d.vehicleNumber}
+                                  {d.vehicleNumber || 'নম্বর নেই'}
                                 </div>
                                 {(d.vehicleModel || d.ambulanceCategory) && (
                                   <div className="text-[10px] text-slate-500 truncate max-w-[180px]">
@@ -2895,11 +3479,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     {d.hospitalName ? ` · ${d.hospitalName}` : ''}
                                   </div>
                                 )}
-                                {(d.licenseNumber || d.seatCapacity) && (
-                                  <div className="text-[10px] text-slate-400 font-mono-nums truncate max-w-[180px]">
-                                    {d.licenseNumber ? `ID/DL: ${d.licenseNumber}` : ''}
-                                    {d.licenseNumber && d.seatCapacity ? ' · ' : ''}
-                                    {d.seatCapacity || ''}
+                                {!isLight && (
+                                  <div className="text-[10px] font-mono-nums truncate max-w-[190px]">
+                                    {d.licenseNumber ? (
+                                      <span className="text-slate-500">
+                                        ID/DL: {d.licenseNumber}
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-700 font-medium">
+                                        লাইসেন্স দেওয়া হয়নি / নেই
+                                      </span>
+                                    )}
+                                    {d.seatCapacity ? ` · ${d.seatCapacity}` : ''}
                                   </div>
                                 )}
                               </td>
@@ -2927,6 +3518,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   {d.isOnline && d.status === 'approved' ? 'অনলাইন' : 'অফলাইন'} · ওয়ালেট: ৳
                                   {getDriverWalletBalance(d)}
                                 </div>
+                                {fin && (
+                                  <div className="text-[10px] font-mono-nums text-slate-600 mt-0.5">
+                                    ট্রিপ: {fin.completedCount} · আয়: ৳{fin.totalEarned} · পরিশোধ: ৳
+                                    {fin.totalCommissionPaid} ·{' '}
+                                    <span
+                                      className={
+                                        fin.remainingDue > 0
+                                          ? 'text-rose-700 font-bold'
+                                          : 'text-emerald-700 font-semibold'
+                                      }
+                                    >
+                                      বকেয়া: ৳{fin.remainingDue}
+                                    </span>
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-3.5 text-right">
                                 <div className="inline-flex flex-wrap items-center justify-end gap-1">
@@ -2934,7 +3540,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     type="button"
                                     onClick={() => setSelectedDriverDetailId(d.id)}
                                     className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                    title="পূর্ণ তথ্য দেখুন · View Full Details"
+                                    title="পূর্ণ তথ্য ও লেজার দেখুন · View Full Ledger"
                                   >
                                     <Eye className="w-3 h-3" />
                                     <span>বিস্তারিত</span>
@@ -2984,6 +3590,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                       setDriverForm({
                                         name: d.name,
                                         phone: d.phone,
+                                        nidNumber: d.nidNumber || '',
+                                        serviceArea: d.serviceArea || SERVICE_AREAS[0],
                                         password: isHashedPassword(d.password) ? '' : d.password,
                                         recoveryAnswer: '',
                                         vehicleType: d.vehicleType,
@@ -3024,17 +3632,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </div>
 
-            {/* Full Rider & Vehicle Registration Details Modal */}
-            {selectedDriverDetail && (
+            {/* Full Rider Profile, Approval & Per-Driver Commission/Trip Ledger Modal */}
+            {selectedDriverDetail && (() => {
+              const fin = driverFinancialMap.get(selectedDriverDetail.id);
+              const driverTrips = fin?.completedTrips || [];
+              const driverPayments = fin?.payments || [];
+              const isLight =
+                selectedDriverDetail.vehicleType === 'ভ্যান' ||
+                selectedDriverDetail.vehicleType === 'ইজিবাইক';
+
+              return (
               <div
                 className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
                 onClick={() => setSelectedDriverDetailId(null)}
               >
                 <div
-                  className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden"
+                  className="w-full max-w-3xl bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
                         <VehicleIcon
@@ -3044,10 +3660,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </div>
                       <div className="min-w-0">
                         <h4 className="text-sm font-bold text-slate-900 truncate">
-                          {selectedDriverDetail.name}
+                          {selectedDriverDetail.name} — রাইডার লেজার ও বিবরণ
                         </h4>
                         <div className="text-xs text-slate-500 font-mono-nums">
-                          {selectedDriverDetail.phone} · {selectedDriverDetail.vehicleType}
+                          {selectedDriverDetail.phone} · {selectedDriverDetail.vehicleType} · নিবন্ধন:{' '}
+                          {new Date(selectedDriverDetail.createdAt).toLocaleDateString('bn-BD', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
                         </div>
                       </div>
                     </div>
@@ -3060,7 +3681,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </button>
                   </div>
 
-                  <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+                  <div className="p-5 space-y-4 overflow-y-auto">
                     <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
                       <div>
                         <span className="text-slate-500">অ্যাকাউন্ট স্ট্যাটাস: </span>
@@ -3084,12 +3705,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 : 'ব্লকড · Blocked'}
                         </strong>
                       </div>
-                      <span className="font-mono-nums text-[11px] text-slate-500">
-                        নিবন্ধন: {new Date(selectedDriverDetail.createdAt).toLocaleDateString('bn-BD')}
+                      <span className="font-mono-nums text-[11px] text-slate-600 font-semibold">
+                        নিবন্ধন তারিখ:{' '}
+                        {new Date(selectedDriverDetail.createdAt).toLocaleDateString('bn-BD', {
+                          day: 'numeric',
+                          month: 'long',
+                          year: 'numeric',
+                        })}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    {/* Profile & Vehicle Details Grid */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                       <div className="p-3 rounded-xl border border-slate-200 bg-white">
                         <div className="text-[10px] text-slate-500">গাড়ির ধরন</div>
                         <div className="font-bold text-slate-900 mt-0.5">
@@ -3097,25 +3724,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         </div>
                       </div>
                       <div className="p-3 rounded-xl border border-slate-200 bg-white">
-                        <div className="text-[10px] text-slate-500">নম্বর প্লেট / গাড়ি নম্বর</div>
+                        <div className="text-[10px] text-slate-500">নম্বর প্লেট / বডি নম্বর</div>
                         <div className="font-bold font-mono-nums text-slate-900 mt-0.5">
-                          {selectedDriverDetail.vehicleNumber}
+                          {selectedDriverDetail.vehicleNumber || 'দেওয়া হয়নি'}
                         </div>
                       </div>
                       <div className="p-3 rounded-xl border border-slate-200 bg-white">
-                        <div className="text-[10px] text-slate-500">মডেল ও ব্র্যান্ড</div>
+                        <div className="text-[10px] text-slate-500">সার্ভিস এলাকা · Service Area</div>
                         <div className="font-semibold text-slate-900 mt-0.5">
-                          {selectedDriverDetail.vehicleModel || '—'}
+                          {selectedDriverDetail.serviceArea || 'নড়াইল'}
                         </div>
                       </div>
                       <div className="p-3 rounded-xl border border-slate-200 bg-white">
-                        <div className="text-[10px] text-slate-500">লাইসেন্স / রেজিঃ বা রাইডার আইডি</div>
+                        <div className="text-[10px] text-slate-500">এনআইডি নম্বর · NID</div>
                         <div className="font-semibold font-mono-nums text-slate-900 mt-0.5">
-                          {selectedDriverDetail.licenseNumber || '—'}
+                          {selectedDriverDetail.nidNumber || 'দেওয়া হয়নি'}
                         </div>
                       </div>
+                      {!isLight && (
+                        <>
+                          <div className="p-3 rounded-xl border border-slate-200 bg-white">
+                            <div className="text-[10px] text-slate-500">মডেল ও ব্র্যান্ড</div>
+                            <div className="font-semibold text-slate-900 mt-0.5">
+                              {selectedDriverDetail.vehicleModel || '—'}
+                            </div>
+                          </div>
+                          <div className="p-3 rounded-xl border border-slate-200 bg-white">
+                            <div className="text-[10px] text-slate-500">ড্রাইভিং লাইসেন্স</div>
+                            <div className="font-semibold font-mono-nums text-slate-900 mt-0.5">
+                              {selectedDriverDetail.licenseNumber ? (
+                                selectedDriverDetail.licenseNumber
+                              ) : (
+                                <span className="text-amber-700 font-semibold">
+                                  লাইসেন্স দেওয়া হয়নি / নেই
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </>
+                      )}
                       {selectedDriverDetail.vehicleType === 'প্রাইভেট কার' && (
-                        <div className="p-3 rounded-xl border border-slate-200 bg-white col-span-2">
+                        <div className="p-3 rounded-xl border border-slate-200 bg-white">
                           <div className="text-[10px] text-slate-500">আসন সংখ্যা · Seat Capacity</div>
                           <div className="font-semibold text-slate-900 mt-0.5">
                             {selectedDriverDetail.seatCapacity || '—'}
@@ -3136,7 +3785,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               {selectedDriverDetail.emergencyContactPhone || '—'}
                             </div>
                           </div>
-                          <div className="p-3 rounded-xl border border-rose-200 bg-rose-50/50 col-span-2">
+                          <div className="p-3 rounded-xl border border-rose-200 bg-rose-50/50 col-span-2 sm:col-span-3">
                             <div className="text-[10px] text-rose-700">
                               সংশ্লিষ্ট হাসপাতাল / ক্লিনিক / সার্ভিস
                             </div>
@@ -3152,77 +3801,387 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           ৳{getDriverWalletBalance(selectedDriverDetail)}
                         </div>
                       </div>
-                      <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
-                        <div className="text-[10px] text-slate-500">মোট পরিশোধিত কমিশন</div>
-                        <div className="font-bold font-mono-nums text-slate-800 mt-0.5">
-                          ৳{selectedDriverDetail.totalCommissionPaid ?? 0}
-                        </div>
-                      </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {selectedDriverDetail.status !== 'approved' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateDriver(selectedDriverDetail.id, { status: 'approved' })
-                            }
-                            className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <UserCheck className="w-3.5 h-3.5" />
-                            <span>Approve</span>
-                          </button>
-                        )}
-                        {selectedDriverDetail.status !== 'suspended' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateDriver(selectedDriverDetail.id, {
-                                status: 'suspended',
-                                isOnline: false,
-                              })
-                            }
-                            className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <PauseCircle className="w-3.5 h-3.5" />
-                            <span>Suspend</span>
-                          </button>
-                        )}
-                        {selectedDriverDetail.status !== 'blocked' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateDriver(selectedDriverDetail.id, {
-                                status: 'blocked',
-                                isOnline: false,
-                              })
-                            }
-                            className="h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Ban className="w-3.5 h-3.5" />
-                            <span>Block</span>
-                          </button>
-                        )}
+                    {/* 5-Card Per-Driver Financial Ledger Summary */}
+                    <div className="p-3.5 rounded-2xl border border-emerald-200 bg-emerald-50/40 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-extrabold text-slate-900">
+                          রাইডার ট্রিপ ও কমিশন লেজার · Trip & Commission Ledger
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setDetailPayOpen((v) => !v)}
+                          className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Coins className="w-3.5 h-3.5" />
+                          <span>কমিশন পেমেন্ট রেকর্ড করুন</span>
+                        </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const targetId = selectedDriverDetail.id;
-                          setSelectedDriverDetailId(null);
-                          await onDeleteDriver(targetId);
-                        }}
-                        className="h-9 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
-                      </button>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
+                        <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                          <div className="text-[10px] text-slate-500">সম্পন্ন ট্রিপ</div>
+                          <div className="text-base font-extrabold font-mono-nums text-slate-900 mt-0.5">
+                            {fin?.completedCount ?? 0} টি
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                          <div className="text-[10px] text-slate-500">মোট আয়</div>
+                          <div className="text-base font-extrabold font-mono-nums text-slate-900 mt-0.5">
+                            ৳{fin?.totalEarned ?? 0}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-white border border-amber-200">
+                          <div className="text-[10px] text-amber-800">মোট কমিশন</div>
+                          <div className="text-base font-extrabold font-mono-nums text-amber-800 mt-0.5">
+                            ৳{fin?.totalCommissionPayable ?? 0}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-emerald-100/70 border border-emerald-200">
+                          <div className="text-[10px] text-emerald-900">পরিশোধিত</div>
+                          <div className="text-base font-extrabold font-mono-nums text-emerald-800 mt-0.5">
+                            ৳{fin?.totalCommissionPaid ?? 0}
+                          </div>
+                        </div>
+                        <div
+                          className={`p-2.5 rounded-xl border col-span-2 sm:col-span-1 ${
+                            (fin?.remainingDue ?? 0) > 0
+                              ? 'bg-rose-50 border-rose-200'
+                              : 'bg-white border-slate-200'
+                          }`}
+                        >
+                          <div
+                            className={`text-[10px] ${
+                              (fin?.remainingDue ?? 0) > 0 ? 'text-rose-700' : 'text-slate-500'
+                            }`}
+                          >
+                            বকেয়া · Due
+                          </div>
+                          <div
+                            className={`text-base font-extrabold font-mono-nums mt-0.5 ${
+                              (fin?.remainingDue ?? 0) > 0 ? 'text-rose-700' : 'text-slate-700'
+                            }`}
+                          >
+                            ৳{fin?.remainingDue ?? 0}
+                          </div>
+                        </div>
+                      </div>
+
+                      {detailPayOpen && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!ensureAdminSession()) return;
+                            setDetailPayError('');
+                            const amt = Math.round(Number(detailPayAmount));
+                            if (!Number.isFinite(amt) || amt <= 0) {
+                              setDetailPayError('সঠিক পরিমাণ লিখুন।');
+                              return;
+                            }
+                            setDetailPayBusy(true);
+                            try {
+                              await onRecordCommissionPayment({
+                                driver: selectedDriverDetail,
+                                amount: amt,
+                                method: detailPayMethod,
+                                note: sanitizeText(detailPayNote, 160),
+                              });
+                              setDetailPayOpen(false);
+                              setDetailPayNote('');
+                              showExportToast(
+                                `${selectedDriverDetail.name}-এর ৳${amt} কমিশন পেমেন্ট রেকর্ড হয়েছে।`
+                              );
+                            } catch (err) {
+                              setDetailPayError(
+                                err instanceof Error ? err.message : 'পেমেন্ট রেকর্ড করা যায়নি।'
+                              );
+                            } finally {
+                              setDetailPayBusy(false);
+                            }
+                          }}
+                          className="p-3 rounded-xl bg-white border border-emerald-300 space-y-2.5"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                                পরিমাণ (৳)
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={500000}
+                                required
+                                value={detailPayAmount}
+                                onChange={(e) => setDetailPayAmount(e.target.value)}
+                                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-mono-nums font-bold"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                                মাধ্যম
+                              </label>
+                              <select
+                                value={detailPayMethod}
+                                onChange={(e) =>
+                                  setDetailPayMethod(e.target.value as PaymentMethod)
+                                }
+                                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-semibold bg-white"
+                              >
+                                <option value="Cash">নগদ (Cash)</option>
+                                <option value="bKash">বিকাশ (bKash)</option>
+                                <option value="Nagad">নগদ অ্যাপ (Nagad)</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                                মন্তব্য (ঐচ্ছিক)
+                              </label>
+                              <input
+                                type="text"
+                                value={detailPayNote}
+                                onChange={(e) => setDetailPayNote(e.target.value)}
+                                placeholder="যেমন: নগদ পরিশোধ"
+                                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs"
+                              />
+                            </div>
+                          </div>
+                          {detailPayError && (
+                            <div className="text-[11px] font-semibold text-rose-600">
+                              {detailPayError}
+                            </div>
+                          )}
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setDetailPayOpen(false)}
+                              className="h-8 px-3 rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                            >
+                              বাতিল
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={detailPayBusy}
+                              className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              {detailPayBusy ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+
+                    {/* Per-Driver Completed Trips & Per-Trip Commission Table */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold text-slate-900">
+                        সম্পন্ন ট্রিপ ও প্রতি ট্রিপ কমিশন ({driverTrips.length})
+                      </div>
+                      {driverTrips.length === 0 ? (
+                        <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 text-xs text-slate-500 text-center">
+                          এই রাইডারের এখনও কোনো সম্পন্ন ট্রিপ নেই।
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-56 overflow-y-auto">
+                          <table className="w-full text-left border-collapse text-[11px]">
+                            <thead>
+                              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                                <th className="py-2 px-3 font-semibold">তারিখ ও সময়</th>
+                                <th className="py-2 px-3 font-semibold">রুট ও দূরত্ব</th>
+                                <th className="py-2 px-3 font-semibold text-right">ট্রিপ ভাড়া</th>
+                                <th className="py-2 px-3 font-semibold text-right">কমিশন</th>
+                                <th className="py-2 px-3 font-semibold text-right">নিট আয়</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {driverTrips.map((r) => {
+                                const tripComm =
+                                  typeof r.commissionAmount === 'number'
+                                    ? r.commissionAmount
+                                    : calculateCommissionAmount(
+                                        r.fare,
+                                        stats.commissionRate,
+                                        stats.commissionMode,
+                                        stats.fixedCommissionAmount
+                                      );
+                                return (
+                                  <tr key={r.id} className="hover:bg-slate-50/60">
+                                    <td className="py-2 px-3 font-mono-nums text-slate-600 whitespace-nowrap">
+                                      {new Date(r.updatedAt).toLocaleDateString('bn-BD', {
+                                        day: 'numeric',
+                                        month: 'short',
+                                        year: 'numeric',
+                                      })}{' '}
+                                      ·{' '}
+                                      {new Date(r.updatedAt).toLocaleTimeString([], {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })}
+                                    </td>
+                                    <td className="py-2 px-3">
+                                      <div className="font-semibold text-slate-800 truncate max-w-[200px]">
+                                        {r.pickup} → {r.dropoff}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500 font-mono-nums">
+                                        {r.distanceKm.toFixed(1)} কিমি · {r.passengerName}
+                                      </div>
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono-nums font-bold text-slate-900">
+                                      ৳{r.fare}
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono-nums font-bold text-amber-700">
+                                      ৳{tripComm}
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono-nums font-bold text-emerald-700">
+                                      ৳{Math.max(0, r.fare - tripComm)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Dated Commission Payment History Table */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold text-slate-900">
+                        কমিশন পরিশোধের ইতিহাস (তারিখসহ · {driverPayments.length})
+                      </div>
+                      {driverPayments.length === 0 ? (
+                        <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 text-xs text-slate-500 text-center">
+                          এখনও কোনো কমিশন পেমেন্ট রেকর্ড করা হয়নি।
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-44 overflow-y-auto">
+                          <table className="w-full text-left border-collapse text-[11px]">
+                            <thead>
+                              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                                <th className="py-2 px-3 font-semibold">তারিখ ও সময়</th>
+                                <th className="py-2 px-3 font-semibold">মাধ্যম</th>
+                                <th className="py-2 px-3 font-semibold">মন্তব্য</th>
+                                <th className="py-2 px-3 font-semibold text-right">পরিমাণ</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {driverPayments.map((cp) => (
+                                <tr key={cp.id} className="hover:bg-slate-50/60">
+                                  <td className="py-2 px-3 font-mono-nums text-slate-600 whitespace-nowrap">
+                                    {new Date(cp.paidAt).toLocaleDateString('bn-BD', {
+                                      day: 'numeric',
+                                      month: 'short',
+                                      year: 'numeric',
+                                    })}{' '}
+                                    ·{' '}
+                                    {new Date(cp.paidAt).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </td>
+                                  <td className="py-2 px-3 font-semibold text-slate-800">
+                                    {cp.method === 'Cash'
+                                      ? 'নগদ'
+                                      : cp.method === 'bKash'
+                                        ? 'বিকাশ'
+                                        : 'নগদ অ্যাপ'}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-600">{cp.note || '—'}</td>
+                                  <td className="py-2 px-3 text-right font-mono-nums font-bold text-emerald-700">
+                                    ৳{cp.amount}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Admin Note & Approval Action Bar */}
+                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          অ্যাডমিন নোট / যাচাই মন্তব্য · Admin Note (ঐচ্ছিক)
+                        </label>
+                        <input
+                          type="text"
+                          value={detailAdminNote}
+                          onChange={(e) => setDetailAdminNote(e.target.value)}
+                          placeholder="অনুমোদন বা বাতিলের কারণ লিখুন (ঐচ্ছিক)"
+                          className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {selectedDriverDetail.status !== 'approved' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateDriver(selectedDriverDetail.id, {
+                                  status: 'approved',
+                                  adminNote: sanitizeText(detailAdminNote, 200),
+                                })
+                              }
+                              className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>অনুমোদন দিন (Approve)</span>
+                            </button>
+                          )}
+                          {selectedDriverDetail.status !== 'suspended' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateDriver(selectedDriverDetail.id, {
+                                  status: 'suspended',
+                                  isOnline: false,
+                                  adminNote: sanitizeText(detailAdminNote, 200),
+                                })
+                              }
+                              className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <PauseCircle className="w-3.5 h-3.5" />
+                              <span>স্থগিত করুন (Suspend)</span>
+                            </button>
+                          )}
+                          {selectedDriverDetail.status !== 'blocked' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateDriver(selectedDriverDetail.id, {
+                                  status: 'blocked',
+                                  isOnline: false,
+                                  adminNote: sanitizeText(detailAdminNote, 200),
+                                })
+                              }
+                              className="h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              <span>বাতিল / ব্লক (Reject/Block)</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const targetId = selectedDriverDetail.id;
+                            setSelectedDriverDetailId(null);
+                            await onDeleteDriver(targetId);
+                          }}
+                          className="h-9 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
           </div>
         )}
 
@@ -5204,8 +6163,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {(
                       [
-                        { path: '/pwa-192x192.png', name: 'pwa-192x192.png', label: 'Icon 192×192' },
-                        { path: '/pwa-512x512.png', name: 'pwa-512x512.png', label: 'Icon 512×512' },
+                        { path: '/icon.png', name: 'icon.png', label: 'App Icon 512×512' },
+                        { path: '/favicon.png', name: 'favicon.png', label: 'Favicon 64×64' },
+                        { path: '/pwa-192x192.png', name: 'pwa-192x192.png', label: 'PWA 192×192' },
+                        { path: '/pwa-512x512.png', name: 'pwa-512x512.png', label: 'PWA 512×512' },
                         {
                           path: '/pwa-maskable-512x512.png',
                           name: 'pwa-maskable-512x512.png',
@@ -5216,7 +6177,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           name: 'apple-touch-icon.png',
                           label: 'iOS 180×180',
                         },
-                        { path: '/icon.svg', name: 'icon.svg', label: 'Vector SVG' },
                       ] as const
                     ).map((icon) => (
                       <button
@@ -5233,55 +6193,100 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
               </div>
 
-              {/* Admin Security Password Update */}
-              <form
-                onSubmit={handleUpdateAdminPassword}
-                className="p-4 rounded-2xl border border-slate-200 bg-white space-y-3"
-              >
-                <div className="flex items-center gap-2 text-slate-900">
-                  <Lock className="w-4 h-4 text-emerald-600" />
-                  <h4 className="text-xs font-bold">
-                    অ্যাডমিন পাসওয়ার্ড পরিবর্তন · Change Admin Password
-                  </h4>
-                </div>
-                {isEnvAdminPasswordActive() && (
-                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                    নোট: বর্তমানে <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> সক্রিয় আছে। Netlify ডিপ্লয়মেন্টে পাসওয়ার্ড স্থায়ীভাবে পরিবর্তন করতে Netlify Environment Variables-এ নতুন হ্যাশ আপডেট করুন।
+              {/* Admin Security Password & Recovery PIN Update */}
+              <div className="p-4 rounded-2xl border border-slate-200 bg-white space-y-4">
+                <form onSubmit={handleUpdateAdminPassword} className="space-y-3">
+                  <div className="flex items-center gap-2 text-slate-900">
+                    <Lock className="w-4 h-4 text-emerald-600" />
+                    <h4 className="text-xs font-bold">
+                      অ্যাডমিন পাসওয়ার্ড পরিবর্তন · Change Admin Password
+                    </h4>
                   </div>
-                )}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={newAdminPassword}
-                    onChange={(e) => setNewAdminPassword(e.target.value)}
-                    placeholder="নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)"
-                    className="h-10 px-3 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={confirmAdminPassword}
-                    onChange={(e) => setConfirmAdminPassword(e.target.value)}
-                    placeholder="নতুন পাসওয়ার্ড নিশ্চিত করুন"
-                    className="h-10 px-3 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                  <button
-                    type="submit"
-                    className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
-                  >
-                    পাসওয়ার্ড আপডেট করুন
-                  </button>
-                </div>
-                {adminPassError && (
-                  <div className="text-xs text-rose-600 font-medium">{adminPassError}</div>
-                )}
-                {adminPassNotice && (
-                  <div className="text-xs text-emerald-700 font-semibold">{adminPassNotice}</div>
-                )}
-              </form>
+                  {isEnvAdminPasswordActive() && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                      নোট: <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> সক্রিয় থাকলেও আপনি চাইলে এখান থেকে নতুন পাসওয়ার্ড সেট করতে পারেন (ব্রাউজারে তাৎক্ষণিক কার্যকর হবে)।
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={newAdminPassword}
+                      onChange={(e) => setNewAdminPassword(e.target.value)}
+                      placeholder="নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)"
+                      className="h-10 px-3 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={confirmAdminPassword}
+                      onChange={(e) => setConfirmAdminPassword(e.target.value)}
+                      placeholder="নতুন পাসওয়ার্ড নিশ্চিত করুন"
+                      className="h-10 px-3 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="submit"
+                      className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      পাসওয়ার্ড আপডেট করুন
+                    </button>
+                  </div>
+                  {adminPassError && (
+                    <div className="text-xs text-rose-600 font-medium">{adminPassError}</div>
+                  )}
+                  {adminPassNotice && (
+                    <div className="text-xs text-emerald-700 font-semibold">{adminPassNotice}</div>
+                  )}
+                </form>
+
+                <form
+                  onSubmit={handleUpdateAdminRecoveryPin}
+                  className="pt-3 border-t border-slate-100 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-slate-900">
+                      <KeyRound className="w-4 h-4 text-emerald-600" />
+                      <h4 className="text-xs font-bold">
+                        অ্যাডমিন রিকভারি পিন · Admin Forgot Password PIN
+                      </h4>
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                        hasAdminRecoveryPin()
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-amber-50 text-amber-800'
+                      }`}
+                    >
+                      {hasAdminRecoveryPin() ? 'সেট করা আছে' : 'সেট করা নেই'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="text"
+                      required
+                      minLength={4}
+                      value={newAdminRecoveryPin}
+                      onChange={(e) => setNewAdminRecoveryPin(e.target.value)}
+                      placeholder="নতুন রিকভারি পিন (কমপক্ষে ৪ অক্ষর)"
+                      className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="submit"
+                      className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      রিকভারি পিন সংরক্ষণ করুন
+                    </button>
+                  </div>
+                  {adminPinError && (
+                    <div className="text-xs text-rose-600 font-medium">{adminPinError}</div>
+                  )}
+                  {adminPinNotice && (
+                    <div className="text-xs text-emerald-700 font-semibold">{adminPinNotice}</div>
+                  )}
+                </form>
+              </div>
 
               {/* Publish Checklist */}
               <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs text-slate-700 space-y-1.5">

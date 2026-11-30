@@ -61,6 +61,7 @@ service cloud.firestore {
           'id', 'name', 'phone', 'password',
           'securityQuestion', 'recoveryPinHash',
           'vehicleType', 'vehicleNumber',
+          'nidNumber', 'serviceArea', 'adminNote',
           'vehicleModel', 'licenseNumber', 'seatCapacity',
           'ambulanceCategory', 'hospitalName', 'emergencyContactPhone',
           'status', 'isOnline',
@@ -74,7 +75,10 @@ service cloud.firestore {
         && (!('securityQuestion' in data) || (data.securityQuestion is string && data.securityQuestion.size() <= 160))
         && (!('recoveryPinHash' in data) || (data.recoveryPinHash is string && data.recoveryPinHash.size() <= 128))
         && isValidVehicleType(data.vehicleType)
-        && data.vehicleNumber is string && data.vehicleNumber.size() >= 2 && data.vehicleNumber.size() <= 64
+        && data.vehicleNumber is string && data.vehicleNumber.size() <= 64
+        && (!('nidNumber' in data) || (data.nidNumber is string && data.nidNumber.size() <= 32))
+        && (!('serviceArea' in data) || (data.serviceArea is string && data.serviceArea.size() <= 64))
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 200))
         && (!('vehicleModel' in data) || (data.vehicleModel is string && data.vehicleModel.size() <= 100))
         && (!('licenseNumber' in data) || (data.licenseNumber is string && data.licenseNumber.size() <= 64))
         && (!('seatCapacity' in data) || (data.seatCapacity is string && data.seatCapacity.size() <= 32))
@@ -296,11 +300,13 @@ service cloud.firestore {
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['password', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isOnline', 'adminNote', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'totalCommissionPaid', 'isOnline', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'phone', 'password', 'securityQuestion', 'recoveryPinHash',
-            'vehicleType', 'vehicleNumber', 'vehicleModel', 'licenseNumber',
+            'vehicleType', 'vehicleNumber', 'nidNumber', 'serviceArea', 'adminNote',
+            'vehicleModel', 'licenseNumber',
             'seatCapacity', 'ambulanceCategory', 'hospitalName', 'emergencyContactPhone',
             'status', 'isOnline', 'walletBalance', 'totalCommissionPaid', 'updatedAt'
           ])

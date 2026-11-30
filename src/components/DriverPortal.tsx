@@ -75,7 +75,9 @@ interface DriverPortalProps {
     phone: string;
     password: string;
     vehicleType: VehicleType;
-    vehicleNumber: string;
+    vehicleNumber?: string;
+    nidNumber?: string;
+    serviceArea?: string;
     vehicleModel?: string;
     licenseNumber?: string;
     seatCapacity?: string;
@@ -99,6 +101,8 @@ interface DriverPortalProps {
         | 'recoveryPinHash'
         | 'vehicleType'
         | 'vehicleNumber'
+        | 'nidNumber'
+        | 'serviceArea'
         | 'vehicleModel'
         | 'licenseNumber'
         | 'seatCapacity'
@@ -671,11 +675,35 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                     <div className="font-bold text-slate-900">{currentDriver.vehicleType}</div>
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                    <div className="text-[10px] text-slate-500">নম্বর প্লেট / গাড়ি নম্বর</div>
+                    <div className="text-[10px] text-slate-500">গাড়ির / বডি নম্বর</div>
                     <div className="font-bold font-mono-nums text-slate-900">
-                      {currentDriver.vehicleNumber}
+                      {currentDriver.vehicleNumber || 'দেওয়া হয়নি'}
                     </div>
                   </div>
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+                    <div className="text-[10px] text-slate-500">নিবন্ধন তারিখ · Reg. Date</div>
+                    <div className="font-semibold font-mono-nums text-slate-900">
+                      {new Date(currentDriver.createdAt).toLocaleDateString('bn-BD', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+                    <div className="text-[10px] text-slate-500">এলাকা · Service Area</div>
+                    <div className="font-semibold text-slate-900">
+                      {currentDriver.serviceArea || 'নড়াইল'}
+                    </div>
+                  </div>
+                  {currentDriver.nidNumber && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+                      <div className="text-[10px] text-slate-500">এনআইডি নম্বর · NID</div>
+                      <div className="font-semibold font-mono-nums text-slate-900">
+                        {currentDriver.nidNumber}
+                      </div>
+                    </div>
+                  )}
                   {currentDriver.vehicleModel && (
                     <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
                       <div className="text-[10px] text-slate-500">মডেল / ব্র্যান্ড</div>
@@ -684,14 +712,15 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                       </div>
                     </div>
                   )}
-                  {currentDriver.licenseNumber && (
-                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                      <div className="text-[10px] text-slate-500">লাইসেন্স / আইডি নম্বর</div>
-                      <div className="font-semibold font-mono-nums text-slate-900">
-                        {currentDriver.licenseNumber}
+                  {currentDriver.vehicleType !== 'ভ্যান' &&
+                    currentDriver.vehicleType !== 'ইজিবাইক' && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+                        <div className="text-[10px] text-slate-500">ড্রাইভিং লাইসেন্স</div>
+                        <div className="font-semibold font-mono-nums text-slate-900">
+                          {currentDriver.licenseNumber || 'লাইসেন্স দেওয়া হয়নি / নেই'}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
                   {currentDriver.seatCapacity && (
                     <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
                       <div className="text-[10px] text-slate-500">আসন সংখ্যা</div>
@@ -703,7 +732,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                   {currentDriver.ambulanceCategory && (
                     <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-100">
                       <div className="text-[10px] text-rose-700">এ্যাম্বুলেন্স ক্যাটাগরি</div>
-                      <div className="font-semibold text-rose-900">
+                      <div className="font-semibold text-rose-950">
                         {currentDriver.ambulanceCategory}
                       </div>
                     </div>
@@ -711,7 +740,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                   {currentDriver.hospitalName && (
                     <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-100 col-span-2">
                       <div className="text-[10px] text-rose-700">সংশ্লিষ্ট হাসপাতাল / সার্ভিস</div>
-                      <div className="font-semibold text-rose-900">
+                      <div className="font-semibold text-rose-950">
                         {currentDriver.hospitalName}
                       </div>
                     </div>
@@ -719,9 +748,15 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                   {currentDriver.emergencyContactPhone && (
                     <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-100 col-span-2">
                       <div className="text-[10px] text-rose-700">জরুরি যোগাযোগ নম্বর</div>
-                      <div className="font-semibold font-mono-nums text-rose-900">
+                      <div className="font-semibold font-mono-nums text-rose-950">
                         {currentDriver.emergencyContactPhone}
                       </div>
+                    </div>
+                  )}
+                  {currentDriver.adminNote && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 col-span-2">
+                      <div className="text-[10px] font-bold text-amber-800">অ্যাডমিন নোট · Admin Note</div>
+                      <div className="text-xs text-amber-950 mt-0.5">{currentDriver.adminNote}</div>
                     </div>
                   )}
                 </div>
@@ -1034,6 +1069,27 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
               />
             )}
 
+            {/* Rider Registration & Area Strip */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div className="font-bold text-slate-900">{currentDriver.name}</div>
+                <div className="text-[11px] text-slate-500">
+                  {currentDriver.vehicleType}
+                  {currentDriver.serviceArea ? ` · ${currentDriver.serviceArea}` : ''}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-[10px] text-slate-500">নিবন্ধন তারিখ · Reg. Date</div>
+                <div className="font-bold font-mono-nums text-slate-800">
+                  {new Date(currentDriver.createdAt).toLocaleDateString('bn-BD', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                </div>
+              </div>
+            </div>
+
             {/* Today's & Total Earnings Summary */}
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-emerald-50/70 rounded-2xl border border-emerald-200 p-3.5">
@@ -1054,10 +1110,13 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
               </div>
               <div className="bg-white rounded-2xl border border-slate-200 p-3.5">
                 <div className="text-[11px] text-slate-500">
-                  সর্বমোট সম্পন্ন · All-Time ({completedTrips.length})
+                  সর্বমোট আয় · All-Time ({completedTrips.length} টি ট্রিপ)
                 </div>
                 <div className="text-xl font-bold font-mono-nums text-slate-900 mt-1">
                   ৳{totalEarnings}
+                </div>
+                <div className="text-[10px] text-emerald-700 font-mono-nums mt-0.5">
+                  নিট আয়: ৳{Math.max(0, totalEarnings - totalCommissionPayable)}
                 </div>
               </div>
               <div className="bg-white rounded-2xl border border-slate-200 p-3.5">
@@ -1070,9 +1129,9 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
             </div>
 
             {/* Financial Ledger Summary Card */}
-            <section className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5">
+            <section className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold text-slate-900">কমিশন ও আর্থিক হিসাব</h3>
+                <h3 className="text-xs font-bold text-slate-900">কমিশন ও বকেয়া হিসাব · Ledger</h3>
                 <span className="text-[10px] font-semibold text-slate-500 font-mono-nums">
                   নীতি: {commissionPolicyLabel}
                 </span>
@@ -1102,7 +1161,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                       remainingCommissionDue > 0 ? 'text-rose-700' : 'text-slate-500'
                     }`}
                   >
-                    বাকি আছে
+                    বকেয়া · Due
                   </div>
                   <div
                     className={`text-sm font-bold font-mono-nums mt-0.5 ${
@@ -1113,11 +1172,61 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Commission Payment Dates & History inside Earnings */}
+              <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold text-slate-700">
+                  <span>কমিশন পরিশোধের ইতিহাস (তারিখসহ)</span>
+                  <span className="font-mono-nums text-slate-500">
+                    {myCommissionPayments.length} বার
+                  </span>
+                </div>
+                {myCommissionPayments.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    এখনও কোনো কমিশন পেমেন্ট রেকর্ড করা হয়নি।
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {myCommissionPayments.slice(0, 5).map((cp) => (
+                      <div
+                        key={cp.id}
+                        className="p-2 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 truncate">
+                            {cp.method === 'Cash'
+                              ? 'নগদ পরিশোধ'
+                              : cp.method === 'bKash'
+                                ? 'বিকাশ পরিশোধ'
+                                : 'নগদ অ্যাপ'}
+                            {cp.note ? ` · ${cp.note}` : ''}
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-mono-nums">
+                            {new Date(cp.paidAt).toLocaleDateString('bn-BD', {
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                            })}{' '}
+                            ·{' '}
+                            {new Date(cp.paidAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </div>
+                        <span className="font-bold font-mono-nums text-emerald-700 shrink-0">
+                          ৳{cp.amount}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </section>
 
             <section className="space-y-2.5">
               <h3 className="text-xs font-bold text-slate-700">
-                সম্পন্ন ট্রিপসমূহ ({completedTrips.length})
+                সম্পন্ন ট্রিপ ও প্রতি ট্রিপ কমিশন ({completedTrips.length})
               </h3>
               {completedTrips.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
@@ -1151,6 +1260,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                           {new Date(trip.updatedAt).toLocaleDateString('bn-BD', {
                             day: 'numeric',
                             month: 'short',
+                            year: 'numeric',
                           })}{' '}
                           ·{' '}
                           {new Date(trip.updatedAt).toLocaleTimeString([], {
@@ -1161,7 +1271,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                       </div>
                       <div className="text-right shrink-0">
                         <div className="text-sm font-bold font-mono-nums text-emerald-700">
-                          +৳{trip.fare}
+                          ভাড়া: ৳{trip.fare}
                         </div>
                         <div className="text-[10px] text-rose-600 font-mono-nums">
                           কমিশন: -৳{tripComm} · নিট: ৳{Math.max(0, trip.fare - tripComm)}

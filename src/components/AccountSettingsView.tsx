@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   User as UserIcon,
 } from 'lucide-react';
-import { DEFAULT_FARES } from '../data/seedData';
+import { DEFAULT_FARES, SERVICE_AREAS } from '../data/seedData';
 import { Driver, User, VehicleType } from '../types';
 import { isValidMobilePhone, normalizePhoneInput, verifyPassword } from '../utils/authUtils';
 import { sanitizeText } from '../utils/securityUtils';
@@ -37,7 +37,17 @@ type AccountSettingsViewProps =
       onUpdateAccount: (
         id: string,
         patch: Partial<
-          Pick<Driver, 'name' | 'phone' | 'password' | 'vehicleType' | 'vehicleNumber' | 'securityQuestion'>
+          Pick<
+            Driver,
+            | 'name'
+            | 'phone'
+            | 'password'
+            | 'vehicleType'
+            | 'vehicleNumber'
+            | 'nidNumber'
+            | 'serviceArea'
+            | 'securityQuestion'
+          >
         > & { recoveryAnswer?: string }
       ) => Promise<void>;
       onLogout: () => void;
@@ -53,6 +63,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
   );
   const [vehicleNumberInput, setVehicleNumberInput] = useState(
     role === 'driver' ? account.vehicleNumber : ''
+  );
+  const [serviceAreaInput, setServiceAreaInput] = useState(
+    role === 'driver' ? (account as Driver).serviceArea || SERVICE_AREAS[0] : ''
   );
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileMsg, setProfileMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -94,7 +107,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
         await props.onUpdateAccount(account.id, { name: cleanName });
       } else {
         const cleanVehNum = sanitizeText(vehicleNumberInput, 64);
-        if (cleanVehNum.length < 2) {
+        const isLightVehicle = vehicleTypeInput === 'ভ্যান' || vehicleTypeInput === 'ইজিবাইক';
+        if (!isLightVehicle && cleanVehNum.length < 2) {
           setProfileMsg({ type: 'err', text: 'সঠিক গাড়ির নম্বর দিন।' });
           return;
         }
@@ -102,6 +116,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
           name: cleanName,
           vehicleType: vehicleTypeInput,
           vehicleNumber: cleanVehNum,
+          serviceArea: sanitizeText(serviceAreaInput, 64),
         });
       }
       setProfileMsg({ type: 'ok', text: 'প্রোফাইল তথ্য আপডেট হয়েছে।' });
@@ -233,7 +248,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
   return (
     <div className="space-y-4 pb-2">
       {/* Account Overview Card */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3">
+      <section className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
             {role === 'driver' ? (
@@ -254,6 +269,47 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
               </span>
             </div>
           </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-[11px]">
+          <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+            <div className="text-[10px] text-slate-500">নিবন্ধন তারিখ · Reg. Date</div>
+            <div className="font-bold font-mono-nums text-slate-800 mt-0.5">
+              {new Date(account.createdAt).toLocaleDateString('bn-BD', {
+                day: 'numeric',
+                month: 'short',
+                year: 'numeric',
+              })}
+            </div>
+          </div>
+          {role === 'driver' ? (
+            <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[10px] text-slate-500">সার্ভিস এলাকা · Area</div>
+              <div className="font-bold text-slate-800 mt-0.5 truncate">
+                {(account as Driver).serviceArea || 'নড়াইল'}
+              </div>
+            </div>
+          ) : null}
+          {role === 'driver' && (
+            <>
+              <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] text-slate-500">এনআইডি নম্বর · NID</div>
+                <div className="font-semibold font-mono-nums text-slate-800 mt-0.5 truncate">
+                  {(account as Driver).nidNumber || 'দেওয়া হয়নি'}
+                </div>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] text-slate-500">ড্রাইভিং লাইসেন্স</div>
+                <div className="font-semibold font-mono-nums text-slate-800 mt-0.5 truncate">
+                  {(account as Driver).licenseNumber ||
+                    ((account as Driver).vehicleType === 'ভ্যান' ||
+                    (account as Driver).vehicleType === 'ইজিবাইক'
+                      ? 'প্রযোজ্য নয়'
+                      : 'লাইসেন্স দেওয়া হয়নি / নেই')}
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </section>
 
@@ -559,15 +615,33 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = (props) =
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                গাড়ির নম্বর · Vehicle Number
+                {vehicleTypeInput === 'ভ্যান' || vehicleTypeInput === 'ইজিবাইক'
+                  ? 'গাড়ির / বডি নম্বর (ঐচ্ছিক)'
+                  : 'গাড়ির নম্বর · Vehicle Number'}
               </label>
               <input
                 type="text"
-                required
+                required={vehicleTypeInput !== 'ভ্যান' && vehicleTypeInput !== 'ইজিবাইক'}
                 value={vehicleNumberInput}
                 onChange={(e) => setVehicleNumberInput(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                সার্ভিস এলাকা · Service Area
+              </label>
+              <select
+                value={serviceAreaInput}
+                onChange={(e) => setServiceAreaInput(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                {SERVICE_AREAS.map((area) => (
+                  <option key={area} value={area}>
+                    {area}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         )}

@@ -741,7 +741,10 @@ export function useGotiRideStore() {
       phone: string;
       password: string;
       vehicleType: Driver['vehicleType'];
-      vehicleNumber: string;
+      vehicleNumber?: string;
+      nidNumber?: string;
+      serviceArea?: string;
+      adminNote?: string;
       vehicleModel?: string;
       licenseNumber?: string;
       seatCapacity?: string;
@@ -764,14 +767,9 @@ export function useGotiRideStore() {
     const recoveryPinHash = cleanRecovery ? await hashPassword(cleanRecovery) : '';
     const securityQuestion = sanitizeStr(input.securityQuestion || '', 160);
 
-    const requiresManualApproval =
-      faresZones.requireRiderApproval ?? DEFAULT_REQUIRE_RIDER_APPROVAL;
+    // Every self-registered rider strictly defaults to 'pending' and offline until Admin approval.
     const assignedStatus: Driver['status'] =
-      adminAuthorized && input.status
-        ? input.status
-        : requiresManualApproval
-          ? 'pending'
-          : 'approved';
+      adminAuthorized && input.status ? input.status : 'pending';
     const assignedOnline =
       assignedStatus === 'approved' ? Boolean(input.isOnline ?? false) : false;
 
@@ -780,8 +778,13 @@ export function useGotiRideStore() {
       input.walletBalance !== undefined &&
       Number.isFinite(Number(input.walletBalance))
         ? Math.max(-100000, Math.min(1000000, Math.round(Number(input.walletBalance))))
-        : INITIAL_RIDER_WALLET_BALANCE;
+        : assignedStatus === 'approved'
+          ? INITIAL_RIDER_WALLET_BALANCE
+          : 0;
 
+    const nidNumber = sanitizeStr(input.nidNumber || '', 32);
+    const serviceArea = sanitizeStr(input.serviceArea || '', 64);
+    const adminNote = adminAuthorized ? sanitizeStr(input.adminNote || '', 200) : '';
     const vehicleModel = sanitizeStr(input.vehicleModel || '', 100);
     const licenseNumber = sanitizeStr(input.licenseNumber || '', 64);
     const seatCapacity = sanitizeStr(input.seatCapacity || '', 32);
@@ -797,7 +800,10 @@ export function useGotiRideStore() {
       ...(securityQuestion ? { securityQuestion } : {}),
       ...(recoveryPinHash ? { recoveryPinHash } : {}),
       vehicleType: input.vehicleType,
-      vehicleNumber: sanitizeStr(input.vehicleNumber, 64),
+      vehicleNumber: sanitizeStr(input.vehicleNumber || '', 64),
+      ...(nidNumber ? { nidNumber } : {}),
+      ...(serviceArea ? { serviceArea } : {}),
+      ...(adminNote ? { adminNote } : {}),
       ...(vehicleModel ? { vehicleModel } : {}),
       ...(licenseNumber ? { licenseNumber } : {}),
       ...(seatCapacity ? { seatCapacity } : {}),
@@ -838,6 +844,9 @@ export function useGotiRideStore() {
         | 'recoveryPinHash'
         | 'vehicleType'
         | 'vehicleNumber'
+        | 'nidNumber'
+        | 'serviceArea'
+        | 'adminNote'
         | 'vehicleModel'
         | 'licenseNumber'
         | 'seatCapacity'
@@ -862,6 +871,7 @@ export function useGotiRideStore() {
     const adminAuthorized = isValidAdminSession(caller.adminToken);
     const touchesPrivilegedFields =
       patch.status !== undefined ||
+      patch.adminNote !== undefined ||
       patch.walletBalance !== undefined ||
       patch.totalCommissionPaid !== undefined;
     if (touchesPrivilegedFields && !adminAuthorized) {
@@ -924,6 +934,18 @@ export function useGotiRideStore() {
         ? sanitizeStr(patch.securityQuestion, 160)
         : existing.securityQuestion;
 
+    const nextNidNumber =
+      patch.nidNumber !== undefined
+        ? sanitizeStr(patch.nidNumber, 32)
+        : existing.nidNumber;
+    const nextServiceArea =
+      patch.serviceArea !== undefined
+        ? sanitizeStr(patch.serviceArea, 64)
+        : existing.serviceArea;
+    const nextAdminNote =
+      patch.adminNote !== undefined && adminAuthorized
+        ? sanitizeStr(patch.adminNote, 200)
+        : existing.adminNote;
     const nextVehicleModel =
       patch.vehicleModel !== undefined
         ? sanitizeStr(patch.vehicleModel, 100)
@@ -971,6 +993,9 @@ export function useGotiRideStore() {
         patch.vehicleNumber !== undefined
           ? sanitizeStr(patch.vehicleNumber, 64)
           : existing.vehicleNumber,
+      ...(nextNidNumber !== undefined ? { nidNumber: nextNidNumber } : {}),
+      ...(nextServiceArea !== undefined ? { serviceArea: nextServiceArea } : {}),
+      ...(nextAdminNote !== undefined ? { adminNote: nextAdminNote } : {}),
       ...(nextVehicleModel !== undefined ? { vehicleModel: nextVehicleModel } : {}),
       ...(nextLicenseNumber !== undefined ? { licenseNumber: nextLicenseNumber } : {}),
       ...(nextSeatCapacity !== undefined ? { seatCapacity: nextSeatCapacity } : {}),
@@ -1019,6 +1044,9 @@ export function useGotiRideStore() {
               : {}),
             vehicleType: updated.vehicleType,
             vehicleNumber: updated.vehicleNumber,
+            ...(updated.nidNumber !== undefined ? { nidNumber: updated.nidNumber } : {}),
+            ...(updated.serviceArea !== undefined ? { serviceArea: updated.serviceArea } : {}),
+            ...(updated.adminNote !== undefined ? { adminNote: updated.adminNote } : {}),
             ...(updated.vehicleModel !== undefined ? { vehicleModel: updated.vehicleModel } : {}),
             ...(updated.licenseNumber !== undefined
               ? { licenseNumber: updated.licenseNumber }

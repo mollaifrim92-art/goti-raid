@@ -14,14 +14,14 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.json',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Goti Ride',
-          short_name: 'Goti Ride',
-          description: 'গতি রাইড (Goti Ride) — নড়াইল জেলার ৩টি উপজেলার ৩৯টি ইউনিয়ন ও এলাকার স্মার্ট রাইড শেয়ারিং অ্যাপ।',
-          theme_color: '#059669',
-          background_color: '#ffffff',
+          name: 'GOTI RIDE',
+          short_name: 'GOTI RIDE',
+          description: 'গতি রাইড (GOTI RIDE) — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
+          theme_color: '#0b5e43',
+          background_color: '#0b5e43',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -34,6 +34,12 @@ export default defineConfig(() => {
             },
             {
               src: '/pwa-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/icon.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',

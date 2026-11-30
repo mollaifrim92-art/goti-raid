@@ -10,7 +10,6 @@ import {
   History,
   LogOut,
   MapPin,
-  Navigation,
   Phone,
   ShieldAlert,
   Siren,
@@ -77,7 +76,9 @@ interface PassengerPortalProps {
     phone: string;
     password: string;
     vehicleType: VehicleType;
-    vehicleNumber: string;
+    vehicleNumber?: string;
+    nidNumber?: string;
+    serviceArea?: string;
     vehicleModel?: string;
     licenseNumber?: string;
     seatCapacity?: string;
@@ -549,9 +550,11 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
           className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
           title="প্রোফাইল ও অ্যাকাউন্ট সেটিংস"
         >
-          <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-            <Navigation className="w-4 h-4" />
-          </div>
+          <img
+            src="/icon.png"
+            alt="GOTI RIDE"
+            className="w-9 h-9 rounded-xl object-contain shrink-0"
+          />
           <div className="min-w-0">
             <div className="text-sm font-bold text-slate-900 group-hover:text-emerald-700 truncate">
               {currentUser.name}

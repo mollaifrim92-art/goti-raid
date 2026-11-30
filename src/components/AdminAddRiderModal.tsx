@@ -18,6 +18,7 @@ import {
   AMBULANCE_CATEGORIES,
   DEFAULT_FARES,
   SECURITY_QUESTIONS,
+  SERVICE_AREAS,
 } from '../data/seedData';
 import { Driver, DriverStatus, VehicleType } from '../types';
 import { isValidMobilePhone, normalizePhoneInput } from '../utils/authUtils';
@@ -33,7 +34,9 @@ interface AdminAddRiderModalProps {
     phone: string;
     password: string;
     vehicleType: VehicleType;
-    vehicleNumber: string;
+    vehicleNumber?: string;
+    nidNumber?: string;
+    serviceArea?: string;
     vehicleModel?: string;
     licenseNumber?: string;
     seatCapacity?: string;
@@ -58,6 +61,8 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
 }) => {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [nidNumber, setNidNumber] = useState('');
+  const [serviceArea, setServiceArea] = useState<string>(SERVICE_AREAS[0]);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [securityQuestion, setSecurityQuestion] = useState(SECURITY_QUESTIONS[0]);
@@ -82,6 +87,8 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
   function resetForm() {
     setName('');
     setPhone('');
+    setNidNumber('');
+    setServiceArea(SERVICE_AREAS[0]);
     setPassword('');
     setRecoveryPin('');
     setVehicleType('মটরবাইক');
@@ -110,6 +117,8 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
 
     const cleanName = sanitizeText(name, 100);
     const cleanPhone = normalizePhoneInput(sanitizeText(phone, 32));
+    const cleanNid = sanitizeText(nidNumber, 32);
+    const cleanServiceArea = sanitizeText(serviceArea, 64);
     const cleanRecovery = sanitizeText(recoveryPin, 64);
     const cleanPlate = sanitizeText(vehicleNumber, 64);
     const cleanModel = sanitizeText(vehicleModel, 100);
@@ -118,6 +127,7 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
     const cleanAmbCat = sanitizeText(ambulanceCategory, 64);
     const cleanHospital = sanitizeText(hospitalName, 120);
     const cleanEmergencyPhone = normalizePhoneInput(sanitizeText(emergencyContactPhone, 32));
+    const isLightVehicle = vehicleType === 'ভ্যান' || vehicleType === 'ইজিবাইক';
 
     if (cleanName.length < 2) {
       setError('অনুগ্রহ করে রাইডারের পূর্ণ নাম লিখুন (কমপক্ষে ২ অক্ষর)।');
@@ -131,6 +141,10 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
       setError('এই মোবাইল নম্বর দিয়ে ইতোমধ্যে একজন রাইডার নিবন্ধিত আছেন।');
       return;
     }
+    if (cleanNid.length < 8) {
+      setError('সঠিক এনআইডি / জাতীয় পরিচয়পত্র নম্বর লিখুন (কমপক্ষে ৮ অক্ষর)।');
+      return;
+    }
     if (password.length < 4) {
       setError('প্রাথমিক পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
       return;
@@ -139,18 +153,14 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
       setError('রিকভারি পিন বা নিরাপত্তা উত্তর কমপক্ষে ৪ অক্ষরের দিন।');
       return;
     }
-    if (cleanPlate.length < 2) {
-      setError('গাড়ির নম্বর প্লেট / নম্বর লিখুন।');
+    if (!isLightVehicle && cleanPlate.length < 2) {
+      setError('গাড়ির নম্বর প্লেট লিখুন।');
       return;
     }
 
     if (vehicleType === 'মটরবাইক') {
       if (cleanModel.length < 2) {
         setError('বাইকের মডেল ও ব্র্যান্ড লিখুন (যেমন: Bajaj Pulsar 150)।');
-        return;
-      }
-      if (cleanLicense.length < 3) {
-        setError('ড্রাইভিং লাইসেন্স বা রাইডার আইডি নম্বর লিখুন।');
         return;
       }
     } else if (vehicleType === 'প্রাইভেট কার') {
@@ -160,10 +170,6 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
       }
       if (cleanSeat.length < 1) {
         setError('গাড়ির আসন সংখ্যা (Seat Count) লিখুন।');
-        return;
-      }
-      if (cleanLicense.length < 3) {
-        setError('ড্রাইভিং লাইসেন্স বা রেজিস্ট্রেশন নম্বর লিখুন।');
         return;
       }
     } else if (vehicleType === 'এ্যাম্বুলেন্স') {
@@ -195,12 +201,10 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
         password,
         vehicleType,
         vehicleNumber: cleanPlate,
-        ...(vehicleType === 'মটরবাইক' || vehicleType === 'প্রাইভেট কার' || cleanModel
-          ? { vehicleModel: cleanModel }
-          : {}),
-        ...(vehicleType === 'মটরবাইক' || vehicleType === 'প্রাইভেট কার' || cleanLicense
-          ? { licenseNumber: cleanLicense }
-          : {}),
+        nidNumber: cleanNid,
+        serviceArea: cleanServiceArea,
+        ...(!isLightVehicle && cleanModel ? { vehicleModel: cleanModel } : {}),
+        ...(!isLightVehicle && cleanLicense ? { licenseNumber: cleanLicense } : {}),
         ...(vehicleType === 'প্রাইভেট কার' ? { seatCapacity: cleanSeat } : {}),
         ...(vehicleType === 'এ্যাম্বুলেন্স'
           ? {
@@ -290,10 +294,24 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                   </div>
                 </div>
                 <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
-                  <div className="text-[10px] text-slate-500">গাড়ির ধরন ও নম্বর প্লেট</div>
+                  <div className="text-[10px] text-slate-500">গাড়ির ধরন ও নম্বর</div>
                   <div className="font-bold text-slate-900 mt-0.5">
-                    {createdRider.vehicleType} ·{' '}
-                    <span className="font-mono-nums">{createdRider.vehicleNumber}</span>
+                    {createdRider.vehicleType}
+                    {createdRider.vehicleNumber ? (
+                      <>
+                        {' '}
+                        · <span className="font-mono-nums">{createdRider.vehicleNumber}</span>
+                      </>
+                    ) : (
+                      ' · নম্বর নেই'
+                    )}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                  <div className="text-[10px] text-slate-500">এনআইডি ও এলাকা</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    <span className="font-mono-nums">{createdRider.nidNumber || '—'}</span> ·{' '}
+                    {createdRider.serviceArea || '—'}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
@@ -326,7 +344,7 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                 )}
                 {createdRider.licenseNumber && (
                   <div className="p-3 rounded-xl border border-slate-200 bg-white">
-                    <div className="text-[10px] text-slate-500">লাইসেন্স / আইডি নম্বর</div>
+                    <div className="text-[10px] text-slate-500">ড্রাইভিং লাইসেন্স নম্বর</div>
                     <div className="font-semibold font-mono-nums text-slate-900 mt-0.5">
                       {createdRider.licenseNumber}
                     </div>
@@ -412,6 +430,37 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                       className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 text-xs font-mono-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    এনআইডি নম্বর · NID Number *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={nidNumber}
+                    onChange={(e) => setNidNumber(e.target.value)}
+                    placeholder="যেমন: 1994651401234"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    এলাকা / উপজেলা · Service Area *
+                  </label>
+                  <select
+                    value={serviceArea}
+                    onChange={(e) => setServiceArea(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    {SERVICE_AREAS.map((area) => (
+                      <option key={area} value={area}>
+                        {area}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>
@@ -512,20 +561,22 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                 </div>
               </div>
 
-              {/* Vehicle-Specific Required Details */}
+              {/* Vehicle-Specific Details */}
               <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
                 <div className="text-xs font-bold text-slate-800">
-                  গাড়ির প্রয়োজনীয় তথ্য · Vehicle Details ({vehicleType})
+                  গাড়ির তথ্য · Vehicle Details ({vehicleType})
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      নম্বর প্লেট / গাড়ি নম্বর · Number Plate *
+                      {vehicleType === 'ভ্যান' || vehicleType === 'ইজিবাইক'
+                        ? 'গাড়ির / বডি নম্বর (ঐচ্ছিক)'
+                        : 'নম্বর প্লেট · Number Plate *'}
                     </label>
                     <input
                       type="text"
-                      required
+                      required={vehicleType !== 'ভ্যান' && vehicleType !== 'ইজিবাইক'}
                       value={vehicleNumber}
                       onChange={(e) => setVehicleNumber(e.target.value)}
                       placeholder={
@@ -535,7 +586,7 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                             ? 'নড়াইল-গ-৩৪-৭৮৯০'
                             : vehicleType === 'এ্যাম্বুলেন্স'
                               ? 'নড়াইল-ছ-৭১-০৯১১'
-                              : 'নড়াইল-থ-১১-৮৮৩০'
+                              : 'থাকলে লিখুন, না থাকলে ফাঁকা রাখুন'
                       }
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
@@ -579,7 +630,7 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                     </div>
                   )}
 
-                  {vehicleType === 'এ্যাম্বুলেন্স' ? (
+                  {vehicleType === 'এ্যাম্বুলেন্স' && (
                     <>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-700 mb-1">
@@ -626,21 +677,18 @@ export const AdminAddRiderModal: React.FC<AdminAddRiderModalProps> = ({
                         />
                       </div>
                     </>
-                  ) : (
+                  )}
+
+                  {vehicleType !== 'ভ্যান' && vehicleType !== 'ইজিবাইক' && (
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        {vehicleType === 'প্রাইভেট কার'
-                          ? 'ড্রাইভিং লাইসেন্স বা রেজিঃ নম্বর · License / Reg No *'
-                          : vehicleType === 'মটরবাইক'
-                            ? 'ড্রাইভিং লাইসেন্স বা রাইডার আইডি · License / ID *'
-                            : 'রাইডার আইডি / লাইসেন্স (ঐচ্ছিক)'}
+                        ড্রাইভিং লাইসেন্স নম্বর — ঐচ্ছিক (যদি থাকে)
                       </label>
                       <input
                         type="text"
-                        required={vehicleType === 'মটরবাইক' || vehicleType === 'প্রাইভেট কার'}
                         value={licenseNumber}
                         onChange={(e) => setLicenseNumber(e.target.value)}
-                        placeholder="যেমন: DL-NR-2026-4521"
+                        placeholder="লাইসেন্স না থাকলে ফাঁকা রাখুন"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
