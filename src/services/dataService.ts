@@ -10,9 +10,11 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   calculateCommissionAmount,
+  calculateFare,
+  calculateZoneDistanceKm,
   DEFAULT_ADMIN_BKASH,
   DEFAULT_ADMIN_NAGAD,
   DEFAULT_COMMISSION_MODE,
@@ -32,8 +34,10 @@ import {
   DEFAULT_RIDES,
   DEFAULT_USERS,
   DEFAULT_ZONES,
+  FarePricingOptions,
   findMissingSeedLocations,
   getDriverWalletBalance,
+  haversineDistanceKm,
   INITIAL_RIDER_WALLET_BALANCE,
   mergeMissingSeedLocations,
 } from '../data/seedData';
@@ -64,6 +68,7 @@ import {
 import {
   hashPassword,
   isHashedPassword,
+  isValidMobilePhone,
   normalizePhoneInput,
   verifyPassword,
 } from '../utils/authUtils';
@@ -94,6 +99,10 @@ function needsNarail39Upgrade(zones?: Zone[]): boolean {
   );
 }
 
+function finiteOr<T extends number>(val: unknown, fallback: T): number {
+  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+}
+
 function normalizeFaresZones(raw: FaresZonesConfig): FaresZonesConfig {
   const step: 1 | 5 | 10 =
     raw.fareRoundingStep === 10 || raw.fareRoundingStep === 1
@@ -103,35 +112,28 @@ function normalizeFaresZones(raw: FaresZonesConfig): FaresZonesConfig {
     ...raw,
     fares: (raw.fares || DEFAULT_FARES).map((f) => ({
       ...f,
-      minFare: typeof f.minFare === 'number' ? f.minFare : f.baseFare,
-      adjustmentPercent: typeof f.adjustmentPercent === 'number' ? f.adjustmentPercent : 0,
-      extraCharge: typeof f.extraCharge === 'number' ? f.extraCharge : 0,
+      baseFare: finiteOr(f.baseFare, 0),
+      perKmRate: finiteOr(f.perKmRate, 0),
+      minFare: finiteOr(f.minFare, finiteOr(f.baseFare, 0)),
+      adjustmentPercent: finiteOr(f.adjustmentPercent, 0),
+      extraCharge: finiteOr(f.extraCharge, 0),
+      etaMinutes: finiteOr(f.etaMinutes, 5),
     })),
     fareRoundingStep: step,
-    globalAdjustmentPercent:
-      typeof raw.globalAdjustmentPercent === 'number'
-        ? raw.globalAdjustmentPercent
-        : DEFAULT_GLOBAL_ADJUSTMENT_PERCENT,
+    globalAdjustmentPercent: finiteOr(
+      raw.globalAdjustmentPercent,
+      DEFAULT_GLOBAL_ADJUSTMENT_PERCENT
+    ),
     nightPeakEnabled:
       typeof raw.nightPeakEnabled === 'boolean'
         ? raw.nightPeakEnabled
         : DEFAULT_NIGHT_PEAK_ENABLED,
-    nightPeakCharge:
-      typeof raw.nightPeakCharge === 'number'
-        ? raw.nightPeakCharge
-        : DEFAULT_NIGHT_PEAK_CHARGE,
-    commissionRate:
-      typeof raw.commissionRate === 'number' ? raw.commissionRate : DEFAULT_COMMISSION_RATE,
+    nightPeakCharge: finiteOr(raw.nightPeakCharge, DEFAULT_NIGHT_PEAK_CHARGE),
+    commissionRate: finiteOr(raw.commissionRate, DEFAULT_COMMISSION_RATE),
     commissionMode:
       raw.commissionMode === 'fixed' ? 'fixed' : DEFAULT_COMMISSION_MODE,
-    fixedCommissionAmount:
-      typeof raw.fixedCommissionAmount === 'number'
-        ? raw.fixedCommissionAmount
-        : DEFAULT_FIXED_COMMISSION,
-    minWalletThreshold:
-      typeof raw.minWalletThreshold === 'number'
-        ? raw.minWalletThreshold
-        : DEFAULT_MIN_WALLET_THRESHOLD,
+    fixedCommissionAmount: finiteOr(raw.fixedCommissionAmount, DEFAULT_FIXED_COMMISSION),
+    minWalletThreshold: finiteOr(raw.minWalletThreshold, DEFAULT_MIN_WALLET_THRESHOLD),
     adminBkashNumber: raw.adminBkashNumber || DEFAULT_ADMIN_BKASH,
     adminNagadNumber: raw.adminNagadNumber || DEFAULT_ADMIN_NAGAD,
     requireRiderApproval:
@@ -166,8 +168,15 @@ function writeLocal<T>(key: string, value: T) {
 }
 
 export function generateSafeId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(6);
+    globalThis.crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `${prefix}_${Date.now()}_${hex}`.replace(/[^a-zA-Z0-9_-]/g, '');
+  }
+  throw new Error('নিরাপদ আইডি তৈরির জন্য Web Crypto API প্রয়োজন।');
 }
 
 function sanitizeStr(val: string, maxLen: number): string {
@@ -359,25 +368,90 @@ export function useGotiRideStore() {
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('checking');
   const [connectionNote, setConnectionNote] = useState<string>('সংযোগ যাচাই হচ্ছে...');
 
+  const usersRef = useRef<User[]>(users);
+  const driversRef = useRef<Driver[]>(drivers);
+  const faresZonesRef = useRef<FaresZonesConfig>(faresZones);
+  const ridesRef = useRef<Ride[]>(rides);
+  const walletTopUpsRef = useRef<WalletTopUpRequest[]>(walletTopUps);
+  const locationsRef = useRef<CustomLocation[]>(locations);
+  const commissionPaymentsRef = useRef<CommissionPayment[]>(commissionPayments);
+
+  usersRef.current = users;
+  driversRef.current = drivers;
+  faresZonesRef.current = faresZones;
+  ridesRef.current = rides;
+  walletTopUpsRef.current = walletTopUps;
+  locationsRef.current = locations;
+  commissionPaymentsRef.current = commissionPayments;
+
+  const commitUsers = (next: User[]) => {
+    usersRef.current = next;
+    setUsers(next);
+    writeLocal(LS_KEYS.USERS, next);
+  };
+  const commitDrivers = (next: Driver[]) => {
+    driversRef.current = next;
+    setDrivers(next);
+    writeLocal(LS_KEYS.DRIVERS, next);
+  };
+  const commitFaresZones = (next: FaresZonesConfig) => {
+    faresZonesRef.current = next;
+    setFaresZones(next);
+    writeLocal(LS_KEYS.FARES_ZONES, next);
+  };
+  const commitRides = (next: Ride[]) => {
+    ridesRef.current = next;
+    setRides(next);
+    writeLocal(LS_KEYS.RIDES, next);
+  };
+  const commitWalletTopUps = (next: WalletTopUpRequest[]) => {
+    walletTopUpsRef.current = next;
+    setWalletTopUps(next);
+    writeLocal(LS_KEYS.WALLET_TOPUPS, next);
+  };
+  const commitLocations = (next: CustomLocation[]) => {
+    locationsRef.current = next;
+    setLocations(next);
+    writeLocal(LS_KEYS.LOCATIONS, next);
+  };
+  const commitCommissionPayments = (next: CommissionPayment[]) => {
+    commissionPaymentsRef.current = next;
+    setCommissionPayments(next);
+    writeLocal(LS_KEYS.COMMISSION_PAYMENTS, next);
+  };
+
   useEffect(() => {
     let active = true;
     const unsubs: Array<() => void> = [];
 
     const syncFromLocal = () => {
       if (!active) return;
-      setUsers(readLocal(LS_KEYS.USERS, DEFAULT_USERS));
-      setDrivers(readLocal(LS_KEYS.DRIVERS, DEFAULT_DRIVERS));
-      setFaresZones(normalizeFaresZones(readLocal(LS_KEYS.FARES_ZONES, DEFAULT_FARES_ZONES)));
-      setRides(readLocal(LS_KEYS.RIDES, DEFAULT_RIDES));
-      setWalletTopUps(readLocal<WalletTopUpRequest[]>(LS_KEYS.WALLET_TOPUPS, []));
-      setLocations(
-        mergeMissingSeedLocations(
-          readLocal<CustomLocation[]>(LS_KEYS.LOCATIONS, DEFAULT_CUSTOM_LOCATIONS)
-        ).merged
+      const u = readLocal(LS_KEYS.USERS, DEFAULT_USERS);
+      const d = readLocal(LS_KEYS.DRIVERS, DEFAULT_DRIVERS);
+      const fz = normalizeFaresZones(readLocal(LS_KEYS.FARES_ZONES, DEFAULT_FARES_ZONES));
+      const r = readLocal(LS_KEYS.RIDES, DEFAULT_RIDES);
+      const wt = readLocal<WalletTopUpRequest[]>(LS_KEYS.WALLET_TOPUPS, []);
+      const loc = mergeMissingSeedLocations(
+        readLocal<CustomLocation[]>(LS_KEYS.LOCATIONS, DEFAULT_CUSTOM_LOCATIONS)
+      ).merged;
+      const cp = readLocal<CommissionPayment[]>(
+        LS_KEYS.COMMISSION_PAYMENTS,
+        DEFAULT_COMMISSION_PAYMENTS
       );
-      setCommissionPayments(
-        readLocal<CommissionPayment[]>(LS_KEYS.COMMISSION_PAYMENTS, DEFAULT_COMMISSION_PAYMENTS)
-      );
+      usersRef.current = u;
+      driversRef.current = d;
+      faresZonesRef.current = fz;
+      ridesRef.current = r;
+      walletTopUpsRef.current = wt;
+      locationsRef.current = loc;
+      commissionPaymentsRef.current = cp;
+      setUsers(u);
+      setDrivers(d);
+      setFaresZones(fz);
+      setRides(r);
+      setWalletTopUps(wt);
+      setLocations(loc);
+      setCommissionPayments(cp);
     };
 
     window.addEventListener(LOCAL_SYNC_EVENT, syncFromLocal);
@@ -387,15 +461,13 @@ export function useGotiRideStore() {
       // Always migrate any legacy plaintext local passwords/PINs on startup (even in local mode)
       const localUsersMig = await migrateLegacyUserHashes(readLocal(LS_KEYS.USERS, DEFAULT_USERS));
       if (localUsersMig.changed.length > 0 && active) {
-        setUsers(localUsersMig.next);
-        writeLocal(LS_KEYS.USERS, localUsersMig.next);
+        commitUsers(localUsersMig.next);
       }
       const localDriversMig = await migrateLegacyDriverHashes(
         readLocal(LS_KEYS.DRIVERS, DEFAULT_DRIVERS)
       );
       if (localDriversMig.changed.length > 0 && active) {
-        setDrivers(localDriversMig.next);
-        writeLocal(LS_KEYS.DRIVERS, localDriversMig.next);
+        commitDrivers(localDriversMig.next);
       }
 
       const conn = await testConnection();
@@ -422,8 +494,7 @@ export function useGotiRideStore() {
               const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
               void migrateLegacyUserHashes(sorted).then(({ next, changed }) => {
                 if (!active) return;
-                setUsers(next);
-                writeLocal(LS_KEYS.USERS, next);
+                commitUsers(next);
                 for (const u of changed) {
                   updateDoc(doc(db!, 'users', u.id), {
                     password: u.password,
@@ -449,8 +520,7 @@ export function useGotiRideStore() {
               const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
               void migrateLegacyDriverHashes(sorted).then(({ next, changed }) => {
                 if (!active) return;
-                setDrivers(next);
-                writeLocal(LS_KEYS.DRIVERS, next);
+                commitDrivers(next);
                 for (const d of changed) {
                   updateDoc(doc(db!, 'drivers', d.id), {
                     password: d.password,
@@ -481,12 +551,10 @@ export function useGotiRideStore() {
                   fares: data.fares?.length === 5 ? data.fares : DEFAULT_FARES_ZONES.fares,
                   updatedAt: Date.now(),
                 };
-                setFaresZones(upgraded);
-                writeLocal(LS_KEYS.FARES_ZONES, upgraded);
+                commitFaresZones(upgraded);
                 setDoc(doc(db!, 'fares_zones', 'default'), upgraded).catch(() => {});
               } else {
-                setFaresZones(data);
-                writeLocal(LS_KEYS.FARES_ZONES, data);
+                commitFaresZones(data);
               }
             }
           },
@@ -502,8 +570,7 @@ export function useGotiRideStore() {
           (snap) => {
             const list = snap.docs.map((d) => d.data() as Ride);
             const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
-            setRides(sorted);
-            writeLocal(LS_KEYS.RIDES, sorted);
+            commitRides(sorted);
           },
           (err) => {
             handleFirestoreError(err, OperationType.LIST, 'rides');
@@ -517,8 +584,7 @@ export function useGotiRideStore() {
           (snap) => {
             const list = snap.docs.map((d) => d.data() as WalletTopUpRequest);
             const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
-            setWalletTopUps(sorted);
-            writeLocal(LS_KEYS.WALLET_TOPUPS, sorted);
+            commitWalletTopUps(sorted);
           },
           (err) => {
             handleFirestoreError(err, OperationType.LIST, 'wallet_topups');
@@ -533,8 +599,7 @@ export function useGotiRideStore() {
             const list = snap.docs.map((d) => d.data() as CustomLocation);
             if (list.length > 0 || !snap.metadata.fromCache) {
               const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
-              setLocations(sorted);
-              writeLocal(LS_KEYS.LOCATIONS, sorted);
+              commitLocations(sorted);
             }
           },
           (err) => {
@@ -550,8 +615,7 @@ export function useGotiRideStore() {
             const list = snap.docs.map((d) => d.data() as CommissionPayment);
             if (list.length > 0 || !snap.metadata.fromCache) {
               const sorted = [...list].sort((a, b) => b.paidAt - a.paidAt);
-              setCommissionPayments(sorted);
-              writeLocal(LS_KEYS.COMMISSION_PAYMENTS, sorted);
+              commitCommissionPayments(sorted);
             }
           },
           (err) => {
@@ -580,16 +644,32 @@ export function useGotiRideStore() {
     securityQuestion?: string;
     recoveryAnswer?: string;
   }) {
-    const now = Date.now();
+    const cleanName = sanitizeStr(input.name, 100);
+    if (cleanName.length < 2) {
+      throw new Error('যাত্রীর পূর্ণ নাম (কমপক্ষে ২ অক্ষর) লিখুন।');
+    }
     const cleanPhone = normalizePhoneInput(sanitizeStr(input.phone, 32));
-    const hashedPassword = await hashPassword(sanitizeStr(input.password, 64));
+    if (!isValidMobilePhone(cleanPhone)) {
+      throw new Error('সঠিক মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
+    }
+    const prevUsers = usersRef.current;
+    if (prevUsers.some((u) => normalizePhoneInput(u.phone) === cleanPhone)) {
+      throw new Error('এই মোবাইল নম্বর দিয়ে ইতিমধ্যে যাত্রী অ্যাকাউন্ট রয়েছে।');
+    }
+    const rawPass = sanitizeStr(input.password, 64);
+    if (!isHashedPassword(rawPass) && rawPass.length < 4) {
+      throw new Error('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
+    }
+
+    const now = Date.now();
+    const hashedPassword = await hashPassword(rawPass);
     const cleanRecovery = sanitizeStr(input.recoveryAnswer || '', 64).toLowerCase();
     const recoveryPinHash = cleanRecovery ? await hashPassword(cleanRecovery) : '';
     const securityQuestion = sanitizeStr(input.securityQuestion || '', 160);
 
     const newUser: User = {
       id: generateSafeId('usr'),
-      name: sanitizeStr(input.name, 100),
+      name: cleanName,
       phone: cleanPhone,
       password: hashedPassword,
       ...(securityQuestion ? { securityQuestion } : {}),
@@ -599,14 +679,14 @@ export function useGotiRideStore() {
       updatedAt: now,
     };
 
-    const next = [newUser, ...users];
-    setUsers(next);
-    writeLocal(LS_KEYS.USERS, next);
+    const next = [newUser, ...prevUsers];
+    commitUsers(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await setDoc(doc(db, 'users', newUser.id), newUser);
       } catch (err) {
+        commitUsers(prevUsers);
         handleFirestoreError(err, OperationType.CREATE, `users/${newUser.id}`);
       }
     }
@@ -624,7 +704,8 @@ export function useGotiRideStore() {
       recoveryProofAnswer?: string;
     } = {}
   ) {
-    const existing = users.find((u) => u.id === id);
+    const prevUsers = usersRef.current;
+    const existing = prevUsers.find((u) => u.id === id);
     if (!existing) return;
 
     const adminAuthorized = isValidAdminSession(caller.adminToken);
@@ -651,6 +732,32 @@ export function useGotiRideStore() {
       }
     }
 
+    const nextName = patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name;
+    if (nextName.length < 2) {
+      throw new Error('যাত্রীর পূর্ণ নাম কমপক্ষে ২ অক্ষরের হতে হবে।');
+    }
+
+    const nextPhone =
+      patch.phone !== undefined
+        ? normalizePhoneInput(sanitizeStr(patch.phone, 32))
+        : existing.phone;
+    if (!nextPhone) {
+      throw new Error('সঠিক মোবাইল নম্বর বা ইউজার আইডি দিন।');
+    }
+    if (
+      patch.phone !== undefined &&
+      prevUsers.some((u) => u.id !== id && normalizePhoneInput(u.phone) === nextPhone)
+    ) {
+      throw new Error('এই মোবাইল নম্বরটি অন্য যাত্রীর অ্যাকাউন্টে ব্যবহৃত হচ্ছে।');
+    }
+
+    if (patch.password !== undefined) {
+      const rawPass = sanitizeStr(patch.password, 64);
+      if (!isHashedPassword(rawPass) && rawPass.length < 4) {
+        throw new Error('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
+      }
+    }
+
     const now = Date.now();
     const nextPassword =
       patch.password !== undefined
@@ -672,11 +779,8 @@ export function useGotiRideStore() {
 
     const updated: User = {
       ...existing,
-      name: patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name,
-      phone:
-        patch.phone !== undefined
-          ? normalizePhoneInput(sanitizeStr(patch.phone, 32))
-          : existing.phone,
+      name: nextName,
+      phone: nextPhone,
       password: nextPassword,
       ...(nextSecurityQuestion !== undefined ? { securityQuestion: nextSecurityQuestion } : {}),
       ...(nextRecoveryHash !== undefined ? { recoveryPinHash: nextRecoveryHash } : {}),
@@ -684,9 +788,8 @@ export function useGotiRideStore() {
       updatedAt: now,
     };
 
-    const next = users.map((u) => (u.id === id ? updated : u));
-    setUsers(next);
-    writeLocal(LS_KEYS.USERS, next);
+    const next = prevUsers.map((u) => (u.id === id ? updated : u));
+    commitUsers(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
@@ -713,6 +816,7 @@ export function useGotiRideStore() {
           });
         }
       } catch (err) {
+        commitUsers(prevUsers);
         handleFirestoreError(err, OperationType.UPDATE, `users/${id}`);
       }
     }
@@ -722,14 +826,15 @@ export function useGotiRideStore() {
     if (!isValidAdminSession(adminToken)) {
       throw new Error('অ্যাডমিন অনুমোদন ছাড়া যাত্রী মুছে ফেলা যাবে না।');
     }
-    const next = users.filter((u) => u.id !== id);
-    setUsers(next);
-    writeLocal(LS_KEYS.USERS, next);
+    const prevUsers = usersRef.current;
+    const next = prevUsers.filter((u) => u.id !== id);
+    commitUsers(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await deleteDoc(doc(db, 'users', id));
       } catch (err) {
+        commitUsers(prevUsers);
         handleFirestoreError(err, OperationType.DELETE, `users/${id}`);
       }
     }
@@ -759,10 +864,29 @@ export function useGotiRideStore() {
     },
     caller?: { adminToken?: string | null }
   ) {
+    const cleanName = sanitizeStr(input.name, 100);
+    if (cleanName.length < 2) {
+      throw new Error('রাইডারের পূর্ণ নাম (কমপক্ষে ২ অক্ষর) লিখুন।');
+    }
+    const cleanPhone = normalizePhoneInput(sanitizeStr(input.phone, 32));
+    if (!isValidMobilePhone(cleanPhone)) {
+      throw new Error('সঠিক মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
+    }
+    const prevDrivers = driversRef.current;
+    if (prevDrivers.some((d) => normalizePhoneInput(d.phone) === cleanPhone)) {
+      throw new Error('এই মোবাইল নম্বর দিয়ে ইতিমধ্যে রাইডার নিবন্ধিত আছে।');
+    }
+    const rawPass = sanitizeStr(input.password, 64);
+    if (!isHashedPassword(rawPass) && rawPass.length < 4) {
+      throw new Error('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
+    }
+    if (input.walletBalance !== undefined && !Number.isFinite(Number(input.walletBalance))) {
+      throw new Error('সঠিক ওয়ালেট ব্যালেন্স সংখ্যা দিন।');
+    }
+
     const now = Date.now();
     const adminAuthorized = isValidAdminSession(caller?.adminToken);
-    const cleanPhone = normalizePhoneInput(sanitizeStr(input.phone, 32));
-    const hashedPassword = await hashPassword(sanitizeStr(input.password, 64));
+    const hashedPassword = await hashPassword(rawPass);
     const cleanRecovery = sanitizeStr(input.recoveryAnswer || '', 64).toLowerCase();
     const recoveryPinHash = cleanRecovery ? await hashPassword(cleanRecovery) : '';
     const securityQuestion = sanitizeStr(input.securityQuestion || '', 160);
@@ -794,7 +918,7 @@ export function useGotiRideStore() {
 
     const newDriver: Driver = {
       id: generateSafeId('drv'),
-      name: sanitizeStr(input.name, 100),
+      name: cleanName,
       phone: cleanPhone,
       password: hashedPassword,
       ...(securityQuestion ? { securityQuestion } : {}),
@@ -818,14 +942,14 @@ export function useGotiRideStore() {
       updatedAt: now,
     };
 
-    const next = [newDriver, ...drivers];
-    setDrivers(next);
-    writeLocal(LS_KEYS.DRIVERS, next);
+    const next = [newDriver, ...prevDrivers];
+    commitDrivers(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await setDoc(doc(db, 'drivers', newDriver.id), newDriver);
       } catch (err) {
+        commitDrivers(prevDrivers);
         handleFirestoreError(err, OperationType.CREATE, `drivers/${newDriver.id}`);
       }
     }
@@ -865,7 +989,8 @@ export function useGotiRideStore() {
       recoveryProofAnswer?: string;
     } = {}
   ) {
-    const existing = drivers.find((d) => d.id === id);
+    const prevDrivers = driversRef.current;
+    const existing = prevDrivers.find((d) => d.id === id);
     if (!existing) return;
 
     const adminAuthorized = isValidAdminSession(caller.adminToken);
@@ -897,8 +1022,41 @@ export function useGotiRideStore() {
       }
     }
 
+    const nextName = patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name;
+    if (nextName.length < 2) {
+      throw new Error('রাইডারের পূর্ণ নাম কমপক্ষে ২ অক্ষরের হতে হবে।');
+    }
+    const nextPhone =
+      patch.phone !== undefined
+        ? normalizePhoneInput(sanitizeStr(patch.phone, 32))
+        : existing.phone;
+    if (!nextPhone) {
+      throw new Error('সঠিক মোবাইল নম্বর দিন।');
+    }
+    if (
+      patch.phone !== undefined &&
+      prevDrivers.some((d) => d.id !== id && normalizePhoneInput(d.phone) === nextPhone)
+    ) {
+      throw new Error('এই মোবাইল নম্বরটি অন্য রাইডারের নামে ব্যবহৃত হচ্ছে।');
+    }
+    if (patch.password !== undefined) {
+      const rawPass = sanitizeStr(patch.password, 64);
+      if (!isHashedPassword(rawPass) && rawPass.length < 4) {
+        throw new Error('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
+      }
+    }
+    if (patch.walletBalance !== undefined && !Number.isFinite(Number(patch.walletBalance))) {
+      throw new Error('সঠিক ওয়ালেট ব্যালেন্স সংখ্যা দিন।');
+    }
+    if (
+      patch.totalCommissionPaid !== undefined &&
+      !Number.isFinite(Number(patch.totalCommissionPaid))
+    ) {
+      throw new Error('সঠিক কমিশন পরিমাণের সংখ্যা দিন।');
+    }
+
     const minThreshold =
-      faresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
+      faresZonesRef.current.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
     const targetWallet =
       patch.walletBalance !== undefined && adminAuthorized
         ? Math.max(-100000, Math.min(1000000, Math.round(Number(patch.walletBalance))))
@@ -980,11 +1138,8 @@ export function useGotiRideStore() {
 
     const updated: Driver = {
       ...existing,
-      name: patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name,
-      phone:
-        patch.phone !== undefined
-          ? normalizePhoneInput(sanitizeStr(patch.phone, 32))
-          : existing.phone,
+      name: nextName,
+      phone: nextPhone,
       password: nextPassword,
       ...(nextSecurityQuestion !== undefined ? { securityQuestion: nextSecurityQuestion } : {}),
       ...(nextRecoveryHash !== undefined ? { recoveryPinHash: nextRecoveryHash } : {}),
@@ -1008,15 +1163,14 @@ export function useGotiRideStore() {
       isOnline: nextIsOnline,
       walletBalance: targetWallet,
       totalCommissionPaid:
-        patch.totalCommissionPaid !== undefined
-          ? patch.totalCommissionPaid
+        patch.totalCommissionPaid !== undefined && adminAuthorized
+          ? Math.max(0, Math.round(Number(patch.totalCommissionPaid)))
           : existing.totalCommissionPaid ?? 0,
       updatedAt: now,
     };
 
-    const next = drivers.map((d) => (d.id === id ? updated : d));
-    setDrivers(next);
-    writeLocal(LS_KEYS.DRIVERS, next);
+    const next = prevDrivers.map((d) => (d.id === id ? updated : d));
+    commitDrivers(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
@@ -1067,6 +1221,7 @@ export function useGotiRideStore() {
           });
         }
       } catch (err) {
+        commitDrivers(prevDrivers);
         handleFirestoreError(err, OperationType.UPDATE, `drivers/${id}`);
       }
     }
@@ -1076,14 +1231,15 @@ export function useGotiRideStore() {
     if (!isValidAdminSession(adminToken)) {
       throw new Error('অ্যাডমিন অনুমোদন ছাড়া রাইডার মুছে ফেলা যাবে না।');
     }
-    const next = drivers.filter((d) => d.id !== id);
-    setDrivers(next);
-    writeLocal(LS_KEYS.DRIVERS, next);
+    const prevDrivers = driversRef.current;
+    const next = prevDrivers.filter((d) => d.id !== id);
+    commitDrivers(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await deleteDoc(doc(db, 'drivers', id));
       } catch (err) {
+        commitDrivers(prevDrivers);
         handleFirestoreError(err, OperationType.DELETE, `drivers/${id}`);
       }
     }
@@ -1110,6 +1266,22 @@ export function useGotiRideStore() {
     if (!isValidAdminSession(adminToken)) {
       throw new Error('অ্যাডমিন অনুমোদন ছাড়া ভাড়া বা জোন সেটিংস পরিবর্তন করা যাবে না।');
     }
+    if (
+      (settingsPatch?.commissionRate !== undefined &&
+        !Number.isFinite(Number(settingsPatch.commissionRate))) ||
+      (settingsPatch?.fixedCommissionAmount !== undefined &&
+        !Number.isFinite(Number(settingsPatch.fixedCommissionAmount))) ||
+      (settingsPatch?.minWalletThreshold !== undefined &&
+        !Number.isFinite(Number(settingsPatch.minWalletThreshold))) ||
+      (settingsPatch?.nightPeakCharge !== undefined &&
+        !Number.isFinite(Number(settingsPatch.nightPeakCharge))) ||
+      (settingsPatch?.globalAdjustmentPercent !== undefined &&
+        !Number.isFinite(Number(settingsPatch.globalAdjustmentPercent)))
+    ) {
+      throw new Error('ভাড়া ও কমিশন সেটিংসে সঠিক সংখ্যা দিন।');
+    }
+
+    const prevFaresZones = faresZonesRef.current;
     const sanitizedZones: Zone[] = nextZones.slice(0, 100).map((z) => ({
       ...z,
       id: sanitizeId(z.id) || generateSafeId('zone'),
@@ -1130,9 +1302,9 @@ export function useGotiRideStore() {
       );
       const adjustmentPercent = Math.max(
         -50,
-        Math.min(200, Math.round(Number(f.adjustmentPercent || 0)))
+        Math.min(200, Math.round(Number(f.adjustmentPercent) || 0))
       );
-      const extraCharge = Math.max(0, Math.min(5000, Math.round(Number(f.extraCharge || 0))));
+      const extraCharge = Math.max(0, Math.min(5000, Math.round(Number(f.extraCharge) || 0)));
       return {
         ...f,
         nameEn: sanitizeStr(f.nameEn, 40),
@@ -1146,68 +1318,68 @@ export function useGotiRideStore() {
       };
     });
 
-    const rawStep = settingsPatch?.fareRoundingStep ?? faresZones.fareRoundingStep;
+    const rawStep = settingsPatch?.fareRoundingStep ?? prevFaresZones.fareRoundingStep;
     const fareRoundingStep: 1 | 5 | 10 =
       rawStep === 10 || rawStep === 1 ? rawStep : DEFAULT_FARE_ROUNDING_STEP;
 
     const now = Date.now();
     const updated: FaresZonesConfig = {
-      id: faresZones.id || 'default',
+      id: prevFaresZones.id || 'default',
       zones: sanitizedZones,
       fares: sanitizedFares,
       fareRoundingStep,
       globalAdjustmentPercent:
         settingsPatch?.globalAdjustmentPercent !== undefined
           ? Math.max(-50, Math.min(200, Math.round(Number(settingsPatch.globalAdjustmentPercent) || 0)))
-          : faresZones.globalAdjustmentPercent ?? DEFAULT_GLOBAL_ADJUSTMENT_PERCENT,
+          : prevFaresZones.globalAdjustmentPercent ?? DEFAULT_GLOBAL_ADJUSTMENT_PERCENT,
       nightPeakEnabled:
         settingsPatch?.nightPeakEnabled !== undefined
           ? Boolean(settingsPatch.nightPeakEnabled)
-          : faresZones.nightPeakEnabled ?? DEFAULT_NIGHT_PEAK_ENABLED,
+          : prevFaresZones.nightPeakEnabled ?? DEFAULT_NIGHT_PEAK_ENABLED,
       nightPeakCharge:
         settingsPatch?.nightPeakCharge !== undefined
           ? Math.max(0, Math.min(2000, Math.round(Number(settingsPatch.nightPeakCharge) || 0)))
-          : faresZones.nightPeakCharge ?? DEFAULT_NIGHT_PEAK_CHARGE,
+          : prevFaresZones.nightPeakCharge ?? DEFAULT_NIGHT_PEAK_CHARGE,
       commissionRate:
         settingsPatch?.commissionRate !== undefined
           ? Math.max(0, Math.min(50, Number(settingsPatch.commissionRate)))
-          : faresZones.commissionRate ?? DEFAULT_COMMISSION_RATE,
+          : prevFaresZones.commissionRate ?? DEFAULT_COMMISSION_RATE,
       commissionMode:
         settingsPatch?.commissionMode !== undefined
           ? settingsPatch.commissionMode === 'fixed'
             ? 'fixed'
             : 'percent'
-          : faresZones.commissionMode ?? DEFAULT_COMMISSION_MODE,
+          : prevFaresZones.commissionMode ?? DEFAULT_COMMISSION_MODE,
       fixedCommissionAmount:
         settingsPatch?.fixedCommissionAmount !== undefined
           ? Math.max(0, Math.min(5000, Math.round(Number(settingsPatch.fixedCommissionAmount) || 0)))
-          : faresZones.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION,
+          : prevFaresZones.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION,
       minWalletThreshold:
         settingsPatch?.minWalletThreshold !== undefined
           ? Math.max(-10000, Math.min(5000, Number(settingsPatch.minWalletThreshold)))
-          : faresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD,
+          : prevFaresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD,
       adminBkashNumber:
         settingsPatch?.adminBkashNumber !== undefined
           ? sanitizeStr(settingsPatch.adminBkashNumber, 32)
-          : faresZones.adminBkashNumber || DEFAULT_ADMIN_BKASH,
+          : prevFaresZones.adminBkashNumber || DEFAULT_ADMIN_BKASH,
       adminNagadNumber:
         settingsPatch?.adminNagadNumber !== undefined
           ? sanitizeStr(settingsPatch.adminNagadNumber, 32)
-          : faresZones.adminNagadNumber || DEFAULT_ADMIN_NAGAD,
+          : prevFaresZones.adminNagadNumber || DEFAULT_ADMIN_NAGAD,
       requireRiderApproval:
         settingsPatch?.requireRiderApproval !== undefined
           ? Boolean(settingsPatch.requireRiderApproval)
-          : faresZones.requireRiderApproval ?? DEFAULT_REQUIRE_RIDER_APPROVAL,
+          : prevFaresZones.requireRiderApproval ?? DEFAULT_REQUIRE_RIDER_APPROVAL,
       updatedAt: now,
     };
 
-    setFaresZones(updated);
-    writeLocal(LS_KEYS.FARES_ZONES, updated);
+    commitFaresZones(updated);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await setDoc(doc(db, 'fares_zones', updated.id), updated);
       } catch (err) {
+        commitFaresZones(prevFaresZones);
         handleFirestoreError(err, OperationType.WRITE, `fares_zones/${updated.id}`);
       }
     }
@@ -1235,7 +1407,13 @@ export function useGotiRideStore() {
     if (!safePassengerId) {
       throw new Error('বুকিং করার আগে অনুগ্রহ করে যাত্রী অ্যাকাউন্টে লগইন করুন।');
     }
-    const existingActive = rides.find(
+    const passengerRecord = usersRef.current.find((u) => u.id === safePassengerId);
+    if (passengerRecord?.status === 'blocked') {
+      throw new Error('আপনার যাত্রী অ্যাকাউন্টটি ব্লক করা হয়েছে। রাইড বুক করা যাবে না।');
+    }
+
+    const prevRides = ridesRef.current;
+    const existingActive = prevRides.find(
       (r) =>
         r.passengerId === safePassengerId &&
         ['searching', 'accepted', 'arrived', 'on_trip'].includes(r.status)
@@ -1243,6 +1421,17 @@ export function useGotiRideStore() {
     if (existingActive) {
       throw new Error('আপনার ইতিমধ্যে একটি চলমান রাইড রয়েছে।');
     }
+
+    const cleanZone = sanitizeStr(input.zone, 64);
+    const cleanPickup = sanitizeStr(input.pickup, 120);
+    const cleanDropoff = sanitizeStr(input.dropoff, 120);
+    if (!cleanPickup || !cleanDropoff) {
+      throw new Error('পিকআপ এবং গন্তব্যের ঠিকানা সঠিকভাবে লিখুন।');
+    }
+    if (cleanPickup === cleanDropoff) {
+      throw new Error('পিকআপ এবং গন্তব্য একই স্থান হতে পারবে না।');
+    }
+
     const cooldown = checkActionCooldown(`ride_${safePassengerId}`, 10_000);
     if (!cooldown.allowed) {
       throw new Error(
@@ -1256,6 +1445,48 @@ export function useGotiRideStore() {
     const validLng = (v?: number) =>
       typeof v === 'number' && Number.isFinite(v) && v >= -180 && v <= 180;
 
+    const hasPickupCoord = validLat(input.pickupLat) && validLng(input.pickupLng);
+    const hasDropoffCoord = validLat(input.dropoffLat) && validLng(input.dropoffLng);
+
+    const fz = faresZonesRef.current;
+    const activeZoneObj = fz.zones.find(
+      (z) => z.id === cleanZone || z.nameBn === cleanZone || z.nameEn === cleanZone
+    );
+
+    let rawDistanceKm = Number.isFinite(input.distanceKm) && input.distanceKm > 0 ? input.distanceKm : 0;
+    if (rawDistanceKm <= 0 && hasPickupCoord && hasDropoffCoord) {
+      rawDistanceKm = haversineDistanceKm(
+        [input.pickupLat as number, input.pickupLng as number],
+        [input.dropoffLat as number, input.dropoffLng as number]
+      );
+    }
+    if (rawDistanceKm <= 0) {
+      rawDistanceKm = calculateZoneDistanceKm(activeZoneObj, cleanPickup, cleanDropoff, fz.zones);
+    }
+    const safeDistanceKm = Math.max(0.5, Math.min(1000, Number(rawDistanceKm.toFixed(1))));
+
+    const fareConfig = fz.fares.find((f) => f.vehicleType === input.vehicleType);
+    const pricingOpts: FarePricingOptions = {
+      fareRoundingStep: fz.fareRoundingStep,
+      globalAdjustmentPercent: fz.globalAdjustmentPercent,
+      nightPeakEnabled: fz.nightPeakEnabled,
+      nightPeakCharge: fz.nightPeakCharge,
+    };
+    const authoritativeComputedFare = calculateFare(fareConfig, safeDistanceKm, pricingOpts);
+    const safeFare = Math.max(
+      0,
+      Math.min(
+        100000,
+        Math.round(
+          authoritativeComputedFare > 0
+            ? authoritativeComputedFare
+            : Number.isFinite(input.fare)
+              ? input.fare
+              : 0
+        )
+      )
+    );
+
     const newRide: Ride = {
       id: generateSafeId('ride'),
       passengerId: safePassengerId,
@@ -1265,24 +1496,24 @@ export function useGotiRideStore() {
       driverName: '',
       driverPhone: '',
       driverVehicleNumber: '',
-      zone: sanitizeStr(input.zone, 64),
-      pickup: sanitizeStr(input.pickup, 120),
-      dropoff: sanitizeStr(input.dropoff, 120),
-      ...(validLat(input.pickupLat) && validLng(input.pickupLng)
+      zone: cleanZone,
+      pickup: cleanPickup,
+      dropoff: cleanDropoff,
+      ...(hasPickupCoord
         ? {
             pickupLat: Number(input.pickupLat!.toFixed(6)),
             pickupLng: Number(input.pickupLng!.toFixed(6)),
           }
         : {}),
-      ...(validLat(input.dropoffLat) && validLng(input.dropoffLng)
+      ...(hasDropoffCoord
         ? {
             dropoffLat: Number(input.dropoffLat!.toFixed(6)),
             dropoffLng: Number(input.dropoffLng!.toFixed(6)),
           }
         : {}),
-      distanceKm: Math.max(0.5, Math.min(1000, Number(input.distanceKm.toFixed(1)))),
+      distanceKm: safeDistanceKm,
       vehicleType: input.vehicleType,
-      fare: Math.max(0, Math.min(100000, Math.round(input.fare))),
+      fare: safeFare,
       paymentMethod: input.paymentMethod,
       transactionId: sanitizeStr(input.transactionId || '', 64),
       isEmergency: Boolean(input.isEmergency || input.vehicleType === 'এ্যাম্বুলেন্স'),
@@ -1292,14 +1523,14 @@ export function useGotiRideStore() {
     };
 
     markActionCooldown(`ride_${safePassengerId}`);
-    const next = [newRide, ...rides];
-    setRides(next);
-    writeLocal(LS_KEYS.RIDES, next);
+    const next = [newRide, ...prevRides];
+    commitRides(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await setDoc(doc(db, 'rides', newRide.id), newRide);
       } catch (err) {
+        commitRides(prevRides);
         handleFirestoreError(err, OperationType.CREATE, `rides/${newRide.id}`);
       }
     }
@@ -1322,14 +1553,15 @@ export function useGotiRideStore() {
     if (!driver.isOnline) {
       throw new Error('রাইড গ্রহণ করতে হলে আগে অনলাইন হন।');
     }
-    const existingRide = rides.find((r) => r.id === rideId);
+    const prevRides = ridesRef.current;
+    const existingRide = prevRides.find((r) => r.id === rideId);
     if (!existingRide || existingRide.status !== 'searching') {
       throw new Error('এই রাইডটি আর গ্রহণযোগ্য অবস্থায় নেই।');
     }
     if (existingRide.vehicleType !== driver.vehicleType) {
       throw new Error('আপনার গাড়ির ধরনের সাথে এই রাইডের অনুরোধ মিলছে না।');
     }
-    const hasOngoing = rides.some(
+    const hasOngoing = prevRides.some(
       (r) =>
         r.driverId === driver.id &&
         ['accepted', 'arrived', 'on_trip'].includes(r.status)
@@ -1338,7 +1570,7 @@ export function useGotiRideStore() {
       throw new Error('আপনার ইতিমধ্যে একটি চলমান ট্রিপ রয়েছে।');
     }
     const minThreshold =
-      faresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
+      faresZonesRef.current.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
     if (getDriverWalletBalance(driver) < minThreshold) {
       throw new Error(
         `আপনার ওয়ালেট ব্যালেন্স সর্বনিম্ন সীমা (৳${minThreshold})-এর নিচে। নতুন রাইড নিতে ওয়ালেট রিচার্জ করুন।`
@@ -1346,7 +1578,7 @@ export function useGotiRideStore() {
     }
 
     const now = Date.now();
-    const next = rides.map((r) =>
+    const next = prevRides.map((r) =>
       r.id === rideId
         ? {
             ...r,
@@ -1359,8 +1591,7 @@ export function useGotiRideStore() {
           }
         : r
     );
-    setRides(next);
-    writeLocal(LS_KEYS.RIDES, next);
+    commitRides(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
@@ -1373,6 +1604,7 @@ export function useGotiRideStore() {
           updatedAt: now,
         });
       } catch (err) {
+        commitRides(prevRides);
         handleFirestoreError(err, OperationType.UPDATE, `rides/${rideId}`);
       }
     }
@@ -1387,7 +1619,9 @@ export function useGotiRideStore() {
       actorDriverId?: string | null;
     } = {}
   ) {
-    const existingRide = rides.find((r) => r.id === rideId);
+    const prevRides = ridesRef.current;
+    const prevDrivers = driversRef.current;
+    const existingRide = prevRides.find((r) => r.id === rideId);
     if (!existingRide) {
       throw new Error('রাইড তথ্য পাওয়া যায়নি।');
     }
@@ -1407,7 +1641,7 @@ export function useGotiRideStore() {
         const isAssignedDriver = Boolean(
           caller.actorDriverId && caller.actorDriverId === existingRide.driverId
         );
-        const driverRecord = drivers.find((d) => d.id === caller.actorDriverId);
+        const driverRecord = prevDrivers.find((d) => d.id === caller.actorDriverId);
         const validDriverTransition =
           (existingRide.status === 'accepted' && status === 'arrived') ||
           (existingRide.status === 'arrived' && status === 'on_trip') ||
@@ -1423,6 +1657,7 @@ export function useGotiRideStore() {
     }
 
     const now = Date.now();
+    const currentFz = faresZonesRef.current;
 
     if (
       status === 'completed' &&
@@ -1430,14 +1665,14 @@ export function useGotiRideStore() {
       existingRide.status !== 'completed' &&
       !existingRide.commissionDeducted
     ) {
-      const rate = faresZones.commissionRate ?? DEFAULT_COMMISSION_RATE;
-      const mode: CommissionMode = faresZones.commissionMode === 'fixed' ? 'fixed' : 'percent';
-      const fixedAmt = faresZones.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION;
+      const rate = currentFz.commissionRate ?? DEFAULT_COMMISSION_RATE;
+      const mode: CommissionMode = currentFz.commissionMode === 'fixed' ? 'fixed' : 'percent';
+      const fixedAmt = currentFz.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION;
       const commissionAmount = calculateCommissionAmount(existingRide.fare, rate, mode, fixedAmt);
       const minThreshold =
-        faresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
+        currentFz.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
 
-      const nextRides = rides.map((r) =>
+      const nextRides = prevRides.map((r) =>
         r.id === rideId
           ? {
               ...r,
@@ -1450,11 +1685,10 @@ export function useGotiRideStore() {
             }
           : r
       );
-      setRides(nextRides);
-      writeLocal(LS_KEYS.RIDES, nextRides);
+      commitRides(nextRides);
 
       const targetDriver = existingRide.driverId
-        ? drivers.find((d) => d.id === existingRide.driverId)
+        ? prevDrivers.find((d) => d.id === existingRide.driverId)
         : undefined;
 
       let updatedBalance = 0;
@@ -1465,11 +1699,13 @@ export function useGotiRideStore() {
         const currentBal = getDriverWalletBalance(targetDriver);
         updatedBalance = Math.round(currentBal - commissionAmount);
         updatedCommissionPaid =
-          (targetDriver.totalCommissionPaid ?? 0) + commissionAmount;
+          (Number.isFinite(targetDriver.totalCommissionPaid)
+            ? (targetDriver.totalCommissionPaid ?? 0)
+            : 0) + commissionAmount;
         nextOnline =
           updatedBalance < minThreshold ? false : targetDriver.isOnline;
 
-        const nextDrivers = drivers.map((d) =>
+        const nextDrivers = prevDrivers.map((d) =>
           d.id === targetDriver.id
             ? {
                 ...d,
@@ -1480,8 +1716,7 @@ export function useGotiRideStore() {
               }
             : d
         );
-        setDrivers(nextDrivers);
-        writeLocal(LS_KEYS.DRIVERS, nextDrivers);
+        commitDrivers(nextDrivers);
       }
 
       if (connectionMode === 'firestore' && db) {
@@ -1503,15 +1738,16 @@ export function useGotiRideStore() {
             });
           }
         } catch (err) {
+          commitRides(prevRides);
+          commitDrivers(prevDrivers);
           handleFirestoreError(err, OperationType.UPDATE, `rides/${rideId}`);
         }
       }
       return;
     }
 
-    const next = rides.map((r) => (r.id === rideId ? { ...r, status, updatedAt: now } : r));
-    setRides(next);
-    writeLocal(LS_KEYS.RIDES, next);
+    const next = prevRides.map((r) => (r.id === rideId ? { ...r, status, updatedAt: now } : r));
+    commitRides(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
@@ -1520,6 +1756,7 @@ export function useGotiRideStore() {
           updatedAt: now,
         });
       } catch (err) {
+        commitRides(prevRides);
         handleFirestoreError(err, OperationType.UPDATE, `rides/${rideId}`);
       }
     }
@@ -1549,14 +1786,19 @@ export function useGotiRideStore() {
     }
 
     const cleanTrx = sanitizeStr(input.transactionId, 64);
-    const cleanAmount = Math.round(Number(input.amount));
+    const numericAmt = Number(input.amount);
+    if (!Number.isFinite(numericAmt)) {
+      throw new Error('রিচার্জের সঠিক পরিমাণ লিখুন।');
+    }
+    const cleanAmount = Math.round(numericAmt);
     if (cleanAmount < 10 || cleanAmount > 100000) {
       throw new Error('রিচার্জের পরিমাণ কমপক্ষে ৳১০ থেকে ৳১,০০,০০০ হতে হবে।');
     }
     if (cleanTrx.length < 3) {
       throw new Error('সঠিক Transaction ID (TrxID) লিখুন।');
     }
-    const duplicateTrx = walletTopUps.some(
+    const prevTopUps = walletTopUpsRef.current;
+    const duplicateTrx = prevTopUps.some(
       (t) =>
         t.transactionId.trim().toLowerCase() === cleanTrx.toLowerCase() &&
         t.status !== 'rejected'
@@ -1581,14 +1823,14 @@ export function useGotiRideStore() {
     };
 
     markActionCooldown(`topup_${input.driver.id}`);
-    const next = [req, ...walletTopUps];
-    setWalletTopUps(next);
-    writeLocal(LS_KEYS.WALLET_TOPUPS, next);
+    const next = [req, ...prevTopUps];
+    commitWalletTopUps(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await setDoc(doc(db, 'wallet_topups', req.id), req);
       } catch (err) {
+        commitWalletTopUps(prevTopUps);
         handleFirestoreError(err, OperationType.CREATE, `wallet_topups/${req.id}`);
       }
     }
@@ -1604,7 +1846,9 @@ export function useGotiRideStore() {
     if (!isValidAdminSession(adminToken)) {
       throw new Error('অ্যাডমিন অনুমোদন ছাড়া ওয়ালেট টপ-আপ পর্যালোচনা করা যাবে না।');
     }
-    const existing = walletTopUps.find((t) => t.id === topupId);
+    const prevTopUps = walletTopUpsRef.current;
+    const prevDrivers = driversRef.current;
+    const existing = prevTopUps.find((t) => t.id === topupId);
     if (!existing || existing.status !== 'pending') return;
 
     const now = Date.now();
@@ -1616,7 +1860,7 @@ export function useGotiRideStore() {
       200
     );
 
-    const nextTopUps = walletTopUps.map((t) =>
+    const nextTopUps = prevTopUps.map((t) =>
       t.id === topupId
         ? {
             ...t,
@@ -1627,15 +1871,14 @@ export function useGotiRideStore() {
           }
         : t
     );
-    setWalletTopUps(nextTopUps);
-    writeLocal(LS_KEYS.WALLET_TOPUPS, nextTopUps);
+    commitWalletTopUps(nextTopUps);
 
     let nextDriverBalance: number | null = null;
     if (decision === 'approved') {
-      const drv = drivers.find((d) => d.id === existing.driverId);
+      const drv = prevDrivers.find((d) => d.id === existing.driverId);
       if (drv) {
         nextDriverBalance = Math.round(getDriverWalletBalance(drv) + existing.amount);
-        const nextDrivers = drivers.map((d) =>
+        const nextDrivers = prevDrivers.map((d) =>
           d.id === drv.id
             ? {
                 ...d,
@@ -1644,8 +1887,7 @@ export function useGotiRideStore() {
               }
             : d
         );
-        setDrivers(nextDrivers);
-        writeLocal(LS_KEYS.DRIVERS, nextDrivers);
+        commitDrivers(nextDrivers);
       }
     }
 
@@ -1664,6 +1906,8 @@ export function useGotiRideStore() {
           });
         }
       } catch (err) {
+        commitWalletTopUps(prevTopUps);
+        commitDrivers(prevDrivers);
         handleFirestoreError(err, OperationType.UPDATE, `wallet_topups/${topupId}`);
       }
     }
@@ -1676,7 +1920,8 @@ export function useGotiRideStore() {
     note?: string,
     caller: { actorUserId?: string | null; actorDriverId?: string | null } = {}
   ) {
-    const existing = rides.find((r) => r.id === rideId);
+    const prevRides = ridesRef.current;
+    const existing = prevRides.find((r) => r.id === rideId);
     if (!existing || existing.status !== 'completed') return;
     if (byRole === 'passenger') {
       if (!caller.actorUserId || caller.actorUserId !== existing.passengerId) {
@@ -1690,7 +1935,10 @@ export function useGotiRideStore() {
       if (existing.ratingByDriver) return;
     }
 
-    const cleanRating = Math.max(1, Math.min(5, Math.round(rating)));
+    if (!Number.isFinite(Number(rating))) {
+      throw new Error('সঠিক রেটিং (১ থেকে ৫) নির্বাচন করুন।');
+    }
+    const cleanRating = Math.max(1, Math.min(5, Math.round(Number(rating))));
     const cleanNote = sanitizeStr(note || '', 200);
     const now = Date.now();
 
@@ -1707,14 +1955,14 @@ export function useGotiRideStore() {
             updatedAt: now,
           };
 
-    const next = rides.map((r) => (r.id === rideId ? { ...r, ...patch } : r));
-    setRides(next);
-    writeLocal(LS_KEYS.RIDES, next);
+    const next = prevRides.map((r) => (r.id === rideId ? { ...r, ...patch } : r));
+    commitRides(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await updateDoc(doc(db, 'rides', rideId), patch);
       } catch (err) {
+        commitRides(prevRides);
         handleFirestoreError(err, OperationType.UPDATE, `rides/${rideId}`);
       }
     }
@@ -1736,7 +1984,7 @@ export function useGotiRideStore() {
     const safeSenderId = sanitizeId(input.senderId);
     if (!safeRideId || !safeSenderId) return;
 
-    const ride = rides.find((r) => r.id === safeRideId);
+    const ride = ridesRef.current.find((r) => r.id === safeRideId);
     if (!ride || !['accepted', 'arrived', 'on_trip'].includes(ride.status)) {
       throw new Error('শুধুমাত্র চলমান রাইডে চ্যাট মেসেজ পাঠানো যাবে।');
     }
@@ -1776,6 +2024,7 @@ export function useGotiRideStore() {
       try {
         await setDoc(doc(db, 'rides', safeRideId, 'messages', msg.id), msg);
       } catch (err) {
+        writeLocal(key, existingMsgs);
         handleFirestoreError(
           err,
           OperationType.CREATE,
@@ -1806,6 +2055,7 @@ export function useGotiRideStore() {
     if (cleanNameBn.length < 2) {
       throw new Error('এলাকা বা স্ট্যান্ডের বাংলা নাম লিখুন।');
     }
+    const prevLocations = locationsRef.current;
     const now = Date.now();
     const cleanNameEn = sanitizeStr(input.nameEn || '', 100);
     const cleanKeywords = sanitizeStr(
@@ -1840,14 +2090,14 @@ export function useGotiRideStore() {
       updatedAt: now,
     };
 
-    const next = [newLoc, ...locations];
-    setLocations(next);
-    writeLocal(LS_KEYS.LOCATIONS, next);
+    const next = [newLoc, ...prevLocations];
+    commitLocations(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await setDoc(doc(db, 'locations', newLoc.id), newLoc);
       } catch (err) {
+        commitLocations(prevLocations);
         handleFirestoreError(err, OperationType.CREATE, `locations/${newLoc.id}`);
       }
     }
@@ -1862,7 +2112,8 @@ export function useGotiRideStore() {
     if (!isValidAdminSession(adminToken)) {
       throw new Error('অ্যাডমিন অনুমোদন ছাড়া লোকেশন পরিবর্তন করা যাবে না।');
     }
-    const existing = locations.find((l) => l.id === id);
+    const prevLocations = locationsRef.current;
+    const existing = prevLocations.find((l) => l.id === id);
     if (!existing) {
       throw new Error('নির্বাচিত লোকেশনটি খুঁজে পাওয়া যায়নি।');
     }
@@ -1926,9 +2177,8 @@ export function useGotiRideStore() {
       updatedAt: now,
     };
 
-    const next = locations.map((l) => (l.id === id ? updated : l));
-    setLocations(next);
-    writeLocal(LS_KEYS.LOCATIONS, next);
+    const next = prevLocations.map((l) => (l.id === id ? updated : l));
+    commitLocations(next);
 
     if (connectionMode === 'firestore' && db) {
       const locRef = doc(db, 'locations', id);
@@ -1949,14 +2199,14 @@ export function useGotiRideStore() {
               updatedAt: Math.max(Date.now(), syncedCreatedAt),
             };
             await setDoc(locRef, syncedUpdated);
-            const syncedList = locations.map((l) => (l.id === id ? syncedUpdated : l));
-            setLocations(syncedList);
-            writeLocal(LS_KEYS.LOCATIONS, syncedList);
+            const syncedList = locationsRef.current.map((l) => (l.id === id ? syncedUpdated : l));
+            commitLocations(syncedList);
             return;
           }
         } catch {
-          // fall through to standard Firestore error handler
+          // fall through to rollback and standard Firestore error handler
         }
+        commitLocations(prevLocations);
         handleFirestoreError(err, OperationType.UPDATE, `locations/${id}`);
       }
     }
@@ -1966,14 +2216,15 @@ export function useGotiRideStore() {
     if (!isValidAdminSession(adminToken)) {
       throw new Error('অ্যাডমিন অনুমোদন ছাড়া লোকেশন মুছে ফেলা যাবে না।');
     }
-    const next = locations.filter((l) => l.id !== id);
-    setLocations(next);
-    writeLocal(LS_KEYS.LOCATIONS, next);
+    const prevLocations = locationsRef.current;
+    const next = prevLocations.filter((l) => l.id !== id);
+    commitLocations(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await deleteDoc(doc(db, 'locations', id));
       } catch (err) {
+        commitLocations(prevLocations);
         handleFirestoreError(err, OperationType.DELETE, `locations/${id}`);
       }
     }
@@ -1991,10 +2242,12 @@ export function useGotiRideStore() {
     if (!isValidAdminSession(adminToken)) {
       throw new Error('অ্যাডমিন অনুমোদন ছাড়া কমিশন পেমেন্ট রেকর্ড করা যাবে না।');
     }
-    const cleanAmt = Math.round(Number(input.amount));
-    if (!Number.isFinite(cleanAmt) || cleanAmt <= 0 || cleanAmt > 500000) {
+    const numericAmt = Number(input.amount);
+    const cleanAmt = Math.round(numericAmt);
+    if (!Number.isFinite(numericAmt) || !Number.isFinite(cleanAmt) || cleanAmt <= 0 || cleanAmt > 500000) {
       throw new Error('সঠিক কমিশন পেমেন্টের পরিমাণ লিখুন (৳১ - ৳৫,০০,০০০)।');
     }
+    const prevPayments = commissionPaymentsRef.current;
     const now = Date.now();
     const cleanNote = sanitizeStr(input.note || '', 160);
     const payment: CommissionPayment = {
@@ -2009,14 +2262,14 @@ export function useGotiRideStore() {
       createdAt: now,
     };
 
-    const next = [payment, ...commissionPayments];
-    setCommissionPayments(next);
-    writeLocal(LS_KEYS.COMMISSION_PAYMENTS, next);
+    const next = [payment, ...prevPayments];
+    commitCommissionPayments(next);
 
     if (connectionMode === 'firestore' && db) {
       try {
         await setDoc(doc(db, 'commission_payments', payment.id), payment);
       } catch (err) {
+        commitCommissionPayments(prevPayments);
         handleFirestoreError(err, OperationType.CREATE, `commission_payments/${payment.id}`);
       }
     }
@@ -2027,20 +2280,13 @@ export function useGotiRideStore() {
     if (!isValidAdminSession(adminToken)) {
       throw new Error('অ্যাডমিন অনুমোদন ছাড়া ডেমো ডাটা রিসেট করা যাবে না।');
     }
-    setUsers(DEFAULT_USERS);
-    setDrivers(DEFAULT_DRIVERS);
-    setFaresZones(DEFAULT_FARES_ZONES);
-    setRides(DEFAULT_RIDES);
-    setWalletTopUps([]);
-    setLocations(DEFAULT_CUSTOM_LOCATIONS);
-    setCommissionPayments(DEFAULT_COMMISSION_PAYMENTS);
-    writeLocal(LS_KEYS.USERS, DEFAULT_USERS);
-    writeLocal(LS_KEYS.DRIVERS, DEFAULT_DRIVERS);
-    writeLocal(LS_KEYS.FARES_ZONES, DEFAULT_FARES_ZONES);
-    writeLocal(LS_KEYS.RIDES, DEFAULT_RIDES);
-    writeLocal(LS_KEYS.WALLET_TOPUPS, []);
-    writeLocal(LS_KEYS.LOCATIONS, DEFAULT_CUSTOM_LOCATIONS);
-    writeLocal(LS_KEYS.COMMISSION_PAYMENTS, DEFAULT_COMMISSION_PAYMENTS);
+    commitUsers(DEFAULT_USERS);
+    commitDrivers(DEFAULT_DRIVERS);
+    commitFaresZones(DEFAULT_FARES_ZONES);
+    commitRides(DEFAULT_RIDES);
+    commitWalletTopUps([]);
+    commitLocations(DEFAULT_CUSTOM_LOCATIONS);
+    commitCommissionPayments(DEFAULT_COMMISSION_PAYMENTS);
 
     if (connectionMode === 'firestore' && db) {
       try {

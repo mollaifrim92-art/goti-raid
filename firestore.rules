@@ -167,7 +167,7 @@ service cloud.firestore {
         && data.fare is number && data.fare >= 0 && data.fare <= 100000
         && (!('commissionRate' in data) || (data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 50))
         && (!('commissionMode' in data) || data.commissionMode in ['percent', 'fixed'])
-        && (!('commissionAmount' in data) || (data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 100000))
+        && (!('commissionAmount' in data) || (data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= data.fare && data.commissionAmount <= 100000))
         && (!('commissionDeducted' in data) || data.commissionDeducted is bool)
         && data.paymentMethod in ['Cash', 'bKash', 'Nagad']
         && (!('transactionId' in data) || (data.transactionId is string && data.transactionId.size() <= 64))
@@ -340,7 +340,10 @@ service cloud.firestore {
       allow list: if resource.data.createdAt > 0;
       allow create: if isValidId(rideId)
         && isValidRide(incoming(), rideId)
-        && incoming().status == 'searching';
+        && incoming().status == 'searching'
+        && (!('driverId' in incoming()) || incoming().driverId == '')
+        && (!('commissionAmount' in incoming()))
+        && (!('commissionDeducted' in incoming()) || incoming().commissionDeducted == false);
       allow update: if isValidId(rideId)
         && isValidRide(incoming(), rideId)
         && incoming().id == existing().id
@@ -352,6 +355,8 @@ service cloud.firestore {
             !(existing().status in ['completed', 'cancelled']) && (
               // Driver accepts a searching ride
               (existing().status == 'searching' && incoming().status == 'accepted'
+                && incoming().driverId is string && isValidId(incoming().driverId)
+                && incoming().driverName is string && incoming().driverName.size() >= 1
                 && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'driverPhone', 'driverVehicleNumber', 'status', 'updatedAt'])) ||
               // Driver progresses active trip: accepted -> arrived -> on_trip -> completed (with commission deduction)
               (existing().status == 'accepted' && incoming().status == 'arrived'
@@ -387,6 +392,7 @@ service cloud.firestore {
           && isValidRideMessage(incoming(), rideId, messageId)
           && exists(/databases/$(database)/documents/rides/$(rideId))
           && get(/databases/$(database)/documents/rides/$(rideId)).data.status in ['accepted', 'arrived', 'on_trip'];
+        allow update: if false;
         allow delete: if isValidId(rideId) && isValidId(messageId) && isAdmin();
       }
     }
@@ -430,6 +436,7 @@ service cloud.firestore {
       allow create: if isValidId(paymentId)
         && isValidCommissionPayment(incoming(), paymentId)
         && exists(/databases/$(database)/documents/drivers/$(incoming().driverId));
+      allow update: if false;
       allow delete: if isValidId(paymentId) && isAdmin();
     }
   }

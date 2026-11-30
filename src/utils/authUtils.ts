@@ -36,14 +36,11 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 function randomSaltHex(byteLength = 8): string {
-  const arr = new Uint8Array(byteLength);
-  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
-    globalThis.crypto.getRandomValues(arr);
-  } else {
-    for (let i = 0; i < byteLength; i++) {
-      arr[i] = Math.floor(Math.random() * 256);
-    }
+  if (typeof globalThis === 'undefined' || !globalThis.crypto?.getRandomValues) {
+    throw new Error('নিরাপদ পাসওয়ার্ড সল্ট তৈরির জন্য Web Crypto API প্রয়োজন।');
   }
+  const arr = new Uint8Array(byteLength);
+  globalThis.crypto.getRandomValues(arr);
   return bytesToHex(arr);
 }
 

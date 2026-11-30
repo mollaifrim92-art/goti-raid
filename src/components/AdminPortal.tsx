@@ -61,6 +61,7 @@ import {
   VEHICLE_TYPES,
 } from '../data/seedData';
 import { auth, firebaseConfig } from '../firebase';
+import { generateSafeId } from '../services/dataService';
 import {
   isHashedPassword,
   isValidMobilePhone,
@@ -318,14 +319,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [driverFormError, setDriverFormError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [exportNotice, setExportNotice] = useState('');
+  const [actionErrorBanner, setActionErrorBanner] = useState('');
   const [zipProgress, setZipProgress] = useState<{ percent: number; stage: string } | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Passenger Form State
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [userForm, setUserForm] = useState({ name: '', phone: '', password: '' });
+  const [userFormError, setUserFormError] = useState('');
+  const [userSaving, setUserSaving] = useState(false);
 
   // Driver Form State
   const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
+  const [driverSaving, setDriverSaving] = useState(false);
   const [driverForm, setDriverForm] = useState<{
     name: string;
     phone: string;
@@ -379,6 +392,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     faresZones.nightPeakCharge ?? DEFAULT_NIGHT_PEAK_CHARGE
   );
   const [faresSavedNotice, setFaresSavedNotice] = useState(false);
+  const [faresSaving, setFaresSaving] = useState(false);
+  const [faresError, setFaresError] = useState('');
 
   // Commission & Wallet Settings Draft State
   const [commissionModeDraft, setCommissionModeDraft] = useState<CommissionMode>(
@@ -400,6 +415,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     faresZones.adminNagadNumber || DEFAULT_ADMIN_NAGAD
   );
   const [walletSettingsSavedNotice, setWalletSettingsSavedNotice] = useState(false);
+  const [walletSettingsSaving, setWalletSettingsSaving] = useState(false);
   const [topUpBusyId, setTopUpBusyId] = useState<string | null>(null);
   const [walletActionError, setWalletActionError] = useState('');
 
@@ -491,6 +507,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [newZonePointsInput, setNewZonePointsInput] = useState('');
   const [zoneUpazilaFilter, setZoneUpazilaFilter] = useState<'all' | UpazilaName>('all');
   const [zoneSearchQuery, setZoneSearchQuery] = useState('');
+  const [zoneError, setZoneError] = useState('');
+  const [zoneBusy, setZoneBusy] = useState(false);
 
   const filteredZones = useMemo(() => {
     const q = zoneSearchQuery.trim().toLowerCase();
@@ -521,21 +539,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       (r) => Boolean(r.isEmergency || r.vehicleType === 'এ্যাম্বুলেন্স')
     ).length;
     const completedRides = rides.filter((r) => r.status === 'completed');
-    const revenue = completedRides.reduce((sum, r) => sum + r.fare, 0);
-    const totalCommission = completedRides.reduce(
-      (sum, r) =>
-        sum +
-        (typeof r.commissionAmount === 'number'
+    const revenue = completedRides.reduce(
+      (sum, r) => sum + (Number.isFinite(r.fare) && r.fare > 0 ? r.fare : 0),
+      0
+    );
+    const totalCommission = completedRides.reduce((sum, r) => {
+      const safeFare = Number.isFinite(r.fare) && r.fare > 0 ? r.fare : 0;
+      const comm =
+        typeof r.commissionAmount === 'number' && Number.isFinite(r.commissionAmount) && r.commissionAmount >= 0
           ? r.commissionAmount
           : calculateCommissionAmount(
-              r.fare,
+              safeFare,
               commissionRate,
               commissionMode,
               fixedCommissionAmount
-            )),
+            );
+      return sum + (Number.isFinite(comm) ? comm : 0);
+    }, 0);
+    const totalCommissionSettled = commissionPayments.reduce(
+      (sum, cp) => sum + (Number.isFinite(cp.amount) && cp.amount > 0 ? cp.amount : 0),
       0
     );
-    const totalCommissionSettled = commissionPayments.reduce((sum, cp) => sum + cp.amount, 0);
     const pendingTopUpsCount = walletTopUps.filter((t) => t.status === 'pending').length;
     const lowBalanceDrivers = drivers.filter(
       (d) => getDriverWalletBalance(d) < minThreshold
@@ -578,7 +602,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const driverRatingMap = useMemo(() => {
     const map = new Map<string, { total: number; count: number }>();
     for (const r of rides) {
-      if (r.driverId && r.ratingByPassenger) {
+      if (
+        r.driverId &&
+        typeof r.ratingByPassenger === 'number' &&
+        Number.isFinite(r.ratingByPassenger) &&
+        r.ratingByPassenger >= 1 &&
+        r.ratingByPassenger <= 5
+      ) {
         const cur = map.get(r.driverId) || { total: 0, count: 0 };
         map.set(r.driverId, { total: cur.total + r.ratingByPassenger, count: cur.count + 1 });
       }
@@ -680,24 +710,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       const driverCompleted = rides
         .filter((r) => r.driverId === d.id && r.status === 'completed')
         .sort((a, b) => b.updatedAt - a.updatedAt);
-      const totalEarned = driverCompleted.reduce((sum, r) => sum + r.fare, 0);
-      const totalCommissionPayable = driverCompleted.reduce(
-        (sum, r) =>
-          sum +
-          (typeof r.commissionAmount === 'number'
+      const totalEarned = driverCompleted.reduce(
+        (sum, r) => sum + (Number.isFinite(r.fare) && r.fare > 0 ? r.fare : 0),
+        0
+      );
+      const totalCommissionPayable = driverCompleted.reduce((sum, r) => {
+        const safeFare = Number.isFinite(r.fare) && r.fare > 0 ? r.fare : 0;
+        const comm =
+          typeof r.commissionAmount === 'number' && Number.isFinite(r.commissionAmount) && r.commissionAmount >= 0
             ? r.commissionAmount
             : calculateCommissionAmount(
-                r.fare,
+                safeFare,
                 stats.commissionRate,
                 stats.commissionMode,
                 stats.fixedCommissionAmount
-              )),
-        0
-      );
+              );
+        return sum + (Number.isFinite(comm) ? comm : 0);
+      }, 0);
       const payments = commissionPayments
         .filter((cp) => cp.driverId === d.id)
         .sort((a, b) => b.paidAt - a.paidAt);
-      const totalCommissionPaid = payments.reduce((sum, cp) => sum + cp.amount, 0);
+      const totalCommissionPaid = payments.reduce(
+        (sum, cp) => sum + (Number.isFinite(cp.amount) && cp.amount > 0 ? cp.amount : 0),
+        0
+      );
       const remainingDue = Math.max(0, totalCommissionPayable - totalCommissionPaid);
       return {
         driver: d,
@@ -955,34 +991,69 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   async function handleSaveUser(e: React.FormEvent) {
     e.preventDefault();
-    if (!ensureAdminSession()) return;
+    if (!ensureAdminSession() || userSaving) return;
+    setUserFormError('');
     const cleanName = sanitizeText(userForm.name, 100);
     const cleanPhone = normalizePhoneInput(sanitizeText(userForm.phone, 32));
-    if (!cleanName || !cleanPhone) return;
-    if (editingUserId) {
-      const patch: Partial<Pick<User, 'name' | 'phone' | 'password'>> = {
-        name: cleanName,
-        phone: cleanPhone,
-      };
-      if (userForm.password.trim()) {
-        patch.password = userForm.password;
-      }
-      await onUpdateUser(editingUserId, patch);
-      setEditingUserId(null);
-    } else {
-      if (!userForm.password.trim()) return;
-      await onCreateUser({
-        name: cleanName,
-        phone: cleanPhone,
-        password: userForm.password,
-      });
+    if (cleanName.length < 2) {
+      setUserFormError('যাত্রীর সঠিক নাম লিখুন (কমপক্ষে ২ অক্ষর)।');
+      return;
     }
-    setUserForm({ name: '', phone: '', password: '' });
+    if (!isValidMobilePhone(cleanPhone)) {
+      setUserFormError('সঠিক মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
+      return;
+    }
+    if (
+      users.some(
+        (u) => u.id !== editingUserId && normalizePhoneInput(u.phone) === cleanPhone
+      )
+    ) {
+      setUserFormError('এই মোবাইল নম্বর দিয়ে ইতোমধ্যে একজন যাত্রী নিবন্ধিত আছেন।');
+      return;
+    }
+
+    const trimmedPass = userForm.password.trim();
+    if (!editingUserId && trimmedPass.length < 4) {
+      setUserFormError('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
+      return;
+    }
+    if (editingUserId && trimmedPass.length > 0 && trimmedPass.length < 4) {
+      setUserFormError('নতুন পাসওয়ার্ড দিলে কমপক্ষে ৪ অক্ষরের হতে হবে।');
+      return;
+    }
+
+    setUserSaving(true);
+    try {
+      if (editingUserId) {
+        const patch: Partial<Pick<User, 'name' | 'phone' | 'password'>> = {
+          name: cleanName,
+          phone: cleanPhone,
+        };
+        if (trimmedPass) {
+          patch.password = trimmedPass;
+        }
+        await onUpdateUser(editingUserId, patch);
+        setEditingUserId(null);
+        showExportToast(`যাত্রী "${cleanName}"-এর তথ্য আপডেট করা হয়েছে।`);
+      } else {
+        await onCreateUser({
+          name: cleanName,
+          phone: cleanPhone,
+          password: trimmedPass,
+        });
+        showExportToast(`নতুন যাত্রী "${cleanName}" যোগ করা হয়েছে।`);
+      }
+      setUserForm({ name: '', phone: '', password: '' });
+    } catch (err) {
+      setUserFormError(err instanceof Error ? err.message : 'যাত্রীর তথ্য সংরক্ষণ করা যায়নি।');
+    } finally {
+      setUserSaving(false);
+    }
   }
 
   async function handleSaveDriver(e: React.FormEvent) {
     e.preventDefault();
-    if (!ensureAdminSession()) return;
+    if (!ensureAdminSession() || driverSaving) return;
     setDriverFormError('');
 
     const cleanName = sanitizeText(driverForm.name, 100);
@@ -1014,7 +1085,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setDriverFormError('সঠিক মোবাইল নম্বর দিন (যেমন: 01811223344)।');
       return;
     }
-    if (!editingDriverId && cleanNid.length < 8) {
+    if (
+      drivers.some(
+        (d) => d.id !== editingDriverId && normalizePhoneInput(d.phone) === cleanPhone
+      )
+    ) {
+      setDriverFormError('এই মোবাইল নম্বর দিয়ে ইতোমধ্যে একজন রাইডার নিবন্ধিত আছেন।');
+      return;
+    }
+    if ((!editingDriverId && cleanNid.length < 8) || (editingDriverId && cleanNid.length > 0 && cleanNid.length < 8)) {
       setDriverFormError('সঠিক এনআইডি / জাতীয় পরিচয়পত্র নম্বর লিখুন (কমপক্ষে ৮ অক্ষর)।');
       return;
     }
@@ -1050,6 +1129,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       return;
     }
 
+    const trimmedPass = driverForm.password.trim();
+    if (!editingDriverId && trimmedPass.length < 4) {
+      setDriverFormError('প্রাথমিক পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
+      return;
+    }
+    if (editingDriverId && trimmedPass.length > 0 && trimmedPass.length < 4) {
+      setDriverFormError('নতুন পাসওয়ার্ড দিলে কমপক্ষে ৪ অক্ষরের হতে হবে।');
+      return;
+    }
+    if (!editingDriverId && cleanRecovery.length < 4) {
+      setDriverFormError('রিকভারি পিন কমপক্ষে ৪ অক্ষরের দিন (পাসওয়ার্ড রিসেটের জন্য)।');
+      return;
+    }
+    if (editingDriverId && cleanRecovery.length > 0 && cleanRecovery.length < 4) {
+      setDriverFormError('নতুন রিকভারি পিন দিলে কমপক্ষে ৪ অক্ষরের দিন।');
+      return;
+    }
+
     const vehicleExtras = {
       vehicleModel: isBike || isCar || (!isLightVehicle && cleanModel) ? cleanModel : '',
       licenseNumber: isLightVehicle ? '' : cleanLicense,
@@ -1059,164 +1156,200 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       emergencyContactPhone: isAmbulance ? cleanEmergencyPhone : '',
     };
 
-    if (editingDriverId) {
-      const patch: Partial<
-        Pick<
-          Driver,
-          | 'name'
-          | 'phone'
-          | 'nidNumber'
-          | 'serviceArea'
-          | 'password'
-          | 'vehicleType'
-          | 'vehicleNumber'
-          | 'vehicleModel'
-          | 'licenseNumber'
-          | 'seatCapacity'
-          | 'ambulanceCategory'
-          | 'hospitalName'
-          | 'emergencyContactPhone'
-          | 'walletBalance'
-        >
-      > & { recoveryAnswer?: string; securityQuestion?: string } = {
-        name: cleanName,
-        phone: cleanPhone,
-        nidNumber: cleanNid,
-        serviceArea: cleanServiceArea,
-        vehicleType: driverForm.vehicleType,
-        vehicleNumber: cleanPlate,
-        walletBalance: Math.round(parsedWallet),
-        ...vehicleExtras,
-      };
-      if (driverForm.password.trim()) {
-        patch.password = driverForm.password.trim();
+    setDriverSaving(true);
+    try {
+      if (editingDriverId) {
+        const patch: Partial<
+          Pick<
+            Driver,
+            | 'name'
+            | 'phone'
+            | 'nidNumber'
+            | 'serviceArea'
+            | 'password'
+            | 'vehicleType'
+            | 'vehicleNumber'
+            | 'vehicleModel'
+            | 'licenseNumber'
+            | 'seatCapacity'
+            | 'ambulanceCategory'
+            | 'hospitalName'
+            | 'emergencyContactPhone'
+            | 'walletBalance'
+          >
+        > & { recoveryAnswer?: string; securityQuestion?: string } = {
+          name: cleanName,
+          phone: cleanPhone,
+          nidNumber: cleanNid,
+          serviceArea: cleanServiceArea,
+          vehicleType: driverForm.vehicleType,
+          vehicleNumber: cleanPlate,
+          walletBalance: Math.round(parsedWallet),
+          ...vehicleExtras,
+        };
+        if (trimmedPass) {
+          patch.password = trimmedPass;
+        }
+        if (cleanRecovery.length >= 4) {
+          patch.securityQuestion = SECURITY_QUESTIONS[0];
+          patch.recoveryAnswer = cleanRecovery;
+        }
+        await onUpdateDriver(editingDriverId, patch);
+        setEditingDriverId(null);
+        showExportToast(`রাইডার "${cleanName}"-এর তথ্য আপডেট করা হয়েছে।`);
+      } else {
+        const created = await onCreateDriver({
+          name: cleanName,
+          phone: cleanPhone,
+          nidNumber: cleanNid,
+          serviceArea: cleanServiceArea,
+          password: trimmedPass,
+          vehicleType: driverForm.vehicleType,
+          vehicleNumber: cleanPlate,
+          ...vehicleExtras,
+          status: driverForm.status,
+          isOnline: false,
+          walletBalance: Math.round(parsedWallet),
+          securityQuestion: SECURITY_QUESTIONS[0],
+          recoveryAnswer: cleanRecovery,
+        });
+        showExportToast(
+          `নতুন রাইডার "${created.name}" (${created.vehicleType} · ${created.phone}) সফলভাবে যোগ হয়েছে!`
+        );
       }
-      if (cleanRecovery.length >= 4) {
-        patch.securityQuestion = SECURITY_QUESTIONS[0];
-        patch.recoveryAnswer = cleanRecovery;
-      }
-      await onUpdateDriver(editingDriverId, patch);
-      setEditingDriverId(null);
-      showExportToast(`রাইডার "${cleanName}"-এর তথ্য আপডেট করা হয়েছে।`);
-    } else {
-      if (drivers.some((d) => normalizePhoneInput(d.phone) === cleanPhone)) {
-        setDriverFormError('এই মোবাইল নম্বর দিয়ে ইতোমধ্যে একজন রাইডার নিবন্ধিত আছেন।');
-        return;
-      }
-      if (driverForm.password.trim().length < 4) {
-        setDriverFormError('প্রাথমিক পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
-        return;
-      }
-      if (cleanRecovery.length < 4) {
-        setDriverFormError('রিকভারি পিন কমপক্ষে ৪ অক্ষরের দিন (পাসওয়ার্ড রিসেটের জন্য)।');
-        return;
-      }
-      const created = await onCreateDriver({
-        name: cleanName,
-        phone: cleanPhone,
-        nidNumber: cleanNid,
-        serviceArea: cleanServiceArea,
-        password: driverForm.password.trim(),
-        vehicleType: driverForm.vehicleType,
-        vehicleNumber: cleanPlate,
-        ...vehicleExtras,
-        status: driverForm.status,
-        isOnline: false,
-        walletBalance: Math.round(parsedWallet),
-        securityQuestion: SECURITY_QUESTIONS[0],
-        recoveryAnswer: cleanRecovery,
+      setDriverForm({
+        name: '',
+        phone: '',
+        nidNumber: '',
+        serviceArea: SERVICE_AREAS[0],
+        password: '',
+        recoveryAnswer: '',
+        vehicleType: 'মটরবাইক',
+        vehicleNumber: '',
+        vehicleModel: '',
+        licenseNumber: '',
+        seatCapacity: '4 জন · 4 Seats',
+        ambulanceCategory: AMBULANCE_CATEGORIES[0],
+        hospitalName: '',
+        emergencyContactPhone: '',
+        walletBalance: '0',
+        status: 'approved',
       });
-      showExportToast(
-        `নতুন রাইডার "${created.name}" (${created.vehicleType} · ${created.phone}) সফলভাবে যোগ হয়েছে!`
-      );
+    } catch (err) {
+      setDriverFormError(err instanceof Error ? err.message : 'রাইডারের তথ্য সংরক্ষণ করা যায়নি।');
+    } finally {
+      setDriverSaving(false);
     }
-    setDriverForm({
-      name: '',
-      phone: '',
-      nidNumber: '',
-      serviceArea: SERVICE_AREAS[0],
-      password: '',
-      recoveryAnswer: '',
-      vehicleType: 'মটরবাইক',
-      vehicleNumber: '',
-      vehicleModel: '',
-      licenseNumber: '',
-      seatCapacity: '4 জন · 4 Seats',
-      ambulanceCategory: AMBULANCE_CATEGORIES[0],
-      hospitalName: '',
-      emergencyContactPhone: '',
-      walletBalance: '0',
-      status: 'approved',
-    });
   }
 
   async function handleToggleRequireApproval() {
     if (!ensureAdminSession()) return;
+    setActionErrorBanner('');
     const nextValue = !requireRiderApproval;
-    await onSaveFaresZones(faresZones.zones, faresZones.fares, {
-      requireRiderApproval: nextValue,
-    });
-    showExportToast(
-      nextValue
-        ? 'নতুন রাইডারদের জন্য ম্যানুয়াল অ্যাডমিন অনুমোদন চালু করা হয়েছে।'
-        : 'তাৎক্ষণিক রাইডার অনুমোদন (Auto-Approve) চালু করা হয়েছে।'
-    );
+    try {
+      await onSaveFaresZones(faresZones.zones, faresZones.fares, {
+        requireRiderApproval: nextValue,
+      });
+      showExportToast(
+        nextValue
+          ? 'নতুন রাইডারদের জন্য ম্যানুয়াল অ্যাডমিন অনুমোদন চালু করা হয়েছে।'
+          : 'তাৎক্ষণিক রাইডার অনুমোদন (Auto-Approve) চালু করা হয়েছে।'
+      );
+    } catch (err) {
+      setActionErrorBanner(
+        err instanceof Error ? err.message : 'রাইডার অনুমোদন সেটিংস পরিবর্তন করা যায়নি।'
+      );
+    }
   }
 
   async function handleSaveFares() {
-    if (!ensureAdminSession()) return;
-    const sanitizedFares = faresDraft.map((f) => {
-      const baseFare = Math.max(0, Math.min(50000, Math.round(Number(f.baseFare) || 0)));
-      const minFare = Math.max(
-        0,
-        Math.min(50000, Math.round(Number(f.minFare !== undefined ? f.minFare : baseFare) || 0))
-      );
-      const adjustmentPercent = Math.max(
-        -50,
-        Math.min(200, Math.round(Number(f.adjustmentPercent || 0)))
-      );
-      const extraCharge = Math.max(0, Math.min(5000, Math.round(Number(f.extraCharge || 0))));
-      return {
-        ...f,
-        nameEn: sanitizeText(f.nameEn, 40),
-        capacity: sanitizeText(f.capacity, 40),
-        baseFare,
-        perKmRate: Math.max(0, Math.min(5000, Math.round(Number(f.perKmRate) || 0))),
-        minFare,
-        adjustmentPercent,
-        extraCharge,
-        etaMinutes: Math.max(1, Math.min(180, Math.round(Number(f.etaMinutes) || 1))),
-      };
-    });
-    const safeGlobalAdj = Math.max(-50, Math.min(200, Math.round(Number(globalAdjustmentDraft) || 0)));
-    const safePeakCharge = Math.max(0, Math.min(2000, Math.round(Number(nightPeakChargeDraft) || 0)));
-    await onSaveFaresZones(faresZones.zones, sanitizedFares, {
-      fareRoundingStep: fareRoundingStepDraft,
-      globalAdjustmentPercent: safeGlobalAdj,
-      nightPeakEnabled: nightPeakEnabledDraft,
-      nightPeakCharge: safePeakCharge,
-    });
-    setFaresSavedNotice(true);
-    setTimeout(() => setFaresSavedNotice(false), 3000);
+    if (!ensureAdminSession() || faresSaving) return;
+    setFaresError('');
+    setFaresSaving(true);
+    try {
+      const sanitizedFares = faresDraft.map((f) => {
+        const rawBase = Number(f.baseFare);
+        const baseFare = Math.max(0, Math.min(50000, Math.round(Number.isFinite(rawBase) ? rawBase : 0)));
+        const rawMin = Number(f.minFare !== undefined ? f.minFare : baseFare);
+        const minFare = Math.max(0, Math.min(50000, Math.round(Number.isFinite(rawMin) ? rawMin : 0)));
+        const rawAdj = Number(f.adjustmentPercent ?? 0);
+        const adjustmentPercent = Math.max(-50, Math.min(200, Math.round(Number.isFinite(rawAdj) ? rawAdj : 0)));
+        const rawExtra = Number(f.extraCharge ?? 0);
+        const extraCharge = Math.max(0, Math.min(5000, Math.round(Number.isFinite(rawExtra) ? rawExtra : 0)));
+        const rawPerKm = Number(f.perKmRate);
+        const rawEta = Number(f.etaMinutes);
+        return {
+          ...f,
+          nameEn: sanitizeText(f.nameEn, 40),
+          capacity: sanitizeText(f.capacity, 40),
+          baseFare,
+          perKmRate: Math.max(0, Math.min(5000, Math.round(Number.isFinite(rawPerKm) ? rawPerKm : 0))),
+          minFare,
+          adjustmentPercent,
+          extraCharge,
+          etaMinutes: Math.max(1, Math.min(180, Math.round(Number.isFinite(rawEta) ? rawEta : 1))),
+        };
+      });
+      const rawGlobalAdj = Number(globalAdjustmentDraft);
+      const safeGlobalAdj = Math.max(-50, Math.min(200, Math.round(Number.isFinite(rawGlobalAdj) ? rawGlobalAdj : 0)));
+      const rawPeakCharge = Number(nightPeakChargeDraft);
+      const safePeakCharge = Math.max(0, Math.min(2000, Math.round(Number.isFinite(rawPeakCharge) ? rawPeakCharge : 0)));
+      await onSaveFaresZones(faresZones.zones, sanitizedFares, {
+        fareRoundingStep: fareRoundingStepDraft,
+        globalAdjustmentPercent: safeGlobalAdj,
+        nightPeakEnabled: nightPeakEnabledDraft,
+        nightPeakCharge: safePeakCharge,
+      });
+      setFaresSavedNotice(true);
+      setTimeout(() => setFaresSavedNotice(false), 3000);
+    } catch (err) {
+      setFaresError(err instanceof Error ? err.message : 'ভাড়া সেটিংস সংরক্ষণ করা যায়নি।');
+    } finally {
+      setFaresSaving(false);
+    }
   }
 
   async function handleSaveWalletSettings(e: React.FormEvent) {
     e.preventDefault();
-    if (!ensureAdminSession()) return;
+    if (!ensureAdminSession() || walletSettingsSaving) return;
     setWalletActionError('');
-    const safeRate = Math.min(50, Math.max(0, Number(commissionRateDraft) || 0));
-    const safeFixed = Math.min(5000, Math.max(0, Math.round(Number(fixedCommissionDraft) || 0)));
-    const safeThreshold = Math.min(0, Math.max(-2000, Number(minThresholdDraft) || 0));
-    await onSaveFaresZones(faresZones.zones, faresZones.fares, {
-      commissionMode: commissionModeDraft,
-      commissionRate: safeRate,
-      fixedCommissionAmount: safeFixed,
-      minWalletThreshold: safeThreshold,
-      adminBkashNumber: sanitizeText(adminBkashDraft, 32) || DEFAULT_ADMIN_BKASH,
-      adminNagadNumber: sanitizeText(adminNagadDraft, 32) || DEFAULT_ADMIN_NAGAD,
-    });
-    setWalletSettingsSavedNotice(true);
-    setTimeout(() => setWalletSettingsSavedNotice(false), 2500);
+    const rawRate = Number(commissionRateDraft);
+    const rawFixed = Number(fixedCommissionDraft);
+    const rawThreshold = Number(minThresholdDraft);
+    if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 50) {
+      setWalletActionError('কমিশন শতাংশ ০% থেকে ৫০%-এর মধ্যে হতে হবে।');
+      return;
+    }
+    if (!Number.isFinite(rawFixed) || rawFixed < 0 || rawFixed > 5000) {
+      setWalletActionError('নির্দিষ্ট কমিশন ফি ৳০ থেকে ৳৫,০০০-এর মধ্যে হতে হবে।');
+      return;
+    }
+    if (!Number.isFinite(rawThreshold) || rawThreshold < -2000 || rawThreshold > 0) {
+      setWalletActionError('সর্বনিম্ন ওয়ালেট সীমা -৳২,০০০ থেকে ৳০-এর মধ্যে হতে হবে।');
+      return;
+    }
+    const safeRate = Math.min(50, Math.max(0, rawRate));
+    const safeFixed = Math.min(5000, Math.max(0, Math.round(rawFixed)));
+    const safeThreshold = Math.min(0, Math.max(-2000, Math.round(rawThreshold)));
+    setWalletSettingsSaving(true);
+    try {
+      await onSaveFaresZones(faresZones.zones, faresZones.fares, {
+        commissionMode: commissionModeDraft,
+        commissionRate: safeRate,
+        fixedCommissionAmount: safeFixed,
+        minWalletThreshold: safeThreshold,
+        adminBkashNumber: sanitizeText(adminBkashDraft, 32) || DEFAULT_ADMIN_BKASH,
+        adminNagadNumber: sanitizeText(adminNagadDraft, 32) || DEFAULT_ADMIN_NAGAD,
+      });
+      setWalletSettingsSavedNotice(true);
+      setTimeout(() => setWalletSettingsSavedNotice(false), 2500);
+    } catch (err) {
+      setWalletActionError(
+        err instanceof Error ? err.message : 'কমিশন ও ওয়ালেট সেটিংস সংরক্ষণ করা যায়নি।'
+      );
+    } finally {
+      setWalletSettingsSaving(false);
+    }
   }
 
   async function handleSubmitCommissionPayment(e: React.FormEvent) {
@@ -1451,10 +1584,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   async function handleAddZone(e: React.FormEvent) {
     e.preventDefault();
-    if (!ensureAdminSession()) return;
+    if (!ensureAdminSession() || zoneBusy) return;
+    setZoneError('');
     const cleanZoneBn = sanitizeText(newZoneBn, 80);
     const cleanZoneEn = sanitizeText(newZoneEn, 80);
-    if (!cleanZoneBn) return;
+    if (cleanZoneBn.length < 2) {
+      setZoneError('ইউনিয়ন বা এলাকার বাংলা নাম কমপক্ষে ২ অক্ষরের হতে হবে।');
+      return;
+    }
     const rawPts = sanitizeText(newZonePointsInput, 400)
       .split(',')
       .map((s) => sanitizeText(s, 80))
@@ -1471,13 +1608,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     ];
 
     const newZone: Zone = {
-      id: `zone_${Date.now()}`,
+      id: generateSafeId('zone'),
       nameBn: cleanZoneBn,
       nameEn: cleanZoneEn || cleanZoneBn,
       upazila: newZoneUpazila,
       active: true,
       points: pointNames.slice(0, 6).map((ptName, idx) => ({
-        id: `pt_${Date.now()}_${idx}`,
+        id: `${generateSafeId('pt')}_${idx}`,
         nameBn: ptName,
         nameEn: ptName,
         x: coords[idx % coords.length].x,
@@ -1485,25 +1622,44 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       })),
     };
 
-    await onSaveFaresZones([...faresZones.zones, newZone], faresZones.fares);
-    setNewZoneBn('');
-    setNewZoneEn('');
-    setNewZonePointsInput('');
+    setZoneBusy(true);
+    try {
+      await onSaveFaresZones([...faresZones.zones, newZone], faresZones.fares);
+      setNewZoneBn('');
+      setNewZoneEn('');
+      setNewZonePointsInput('');
+      showExportToast(`নতুন জোন "${cleanZoneBn}" যোগ করা হয়েছে।`);
+    } catch (err) {
+      setZoneError(err instanceof Error ? err.message : 'নতুন জোন যোগ করা যায়নি।');
+    } finally {
+      setZoneBusy(false);
+    }
   }
 
   async function handleToggleZone(zoneId: string) {
     if (!ensureAdminSession()) return;
+    setZoneError('');
     const nextZones = faresZones.zones.map((z) =>
       z.id === zoneId ? { ...z, active: !z.active } : z
     );
-    await onSaveFaresZones(nextZones, faresZones.fares);
+    try {
+      await onSaveFaresZones(nextZones, faresZones.fares);
+    } catch (err) {
+      setZoneError(err instanceof Error ? err.message : 'জোন অবস্থা পরিবর্তন করা যায়নি।');
+    }
   }
 
   async function handleDeleteZone(zoneId: string) {
     if (!ensureAdminSession()) return;
     if (faresZones.zones.length <= 1) return;
+    setZoneError('');
     const nextZones = faresZones.zones.filter((z) => z.id !== zoneId);
-    await onSaveFaresZones(nextZones, faresZones.fares);
+    try {
+      await onSaveFaresZones(nextZones, faresZones.fares);
+      showExportToast('জোন মুছে ফেলা হয়েছে।');
+    } catch (err) {
+      setZoneError(err instanceof Error ? err.message : 'জোন মুছে ফেলা যায়নি।');
+    }
   }
 
   function showExportToast(msg: string) {
@@ -1570,6 +1726,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         'TotalCommissionBDT',
         'CommissionPaidBDT',
         'CommissionDueBDT',
+        'WalletBalanceBDT',
         'Status',
         'IsOnline',
         'CreatedAt',
@@ -1596,6 +1753,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           fin?.totalCommissionPayable ?? 0,
           fin?.totalCommissionPaid ?? 0,
           fin?.remainingDue ?? 0,
+          getDriverWalletBalance(d),
           d.status,
           d.isOnline,
           new Date(d.createdAt).toISOString(),
@@ -1617,6 +1775,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         'DistanceKM',
         'VehicleType',
         'FareBDT',
+        'CommissionBDT',
+        'NetEarningBDT',
         'PaymentMethod',
         'TransactionID',
         'Status',
@@ -1626,25 +1786,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         'DriverPhone',
         'DriverVehicleNumber',
         'CreatedAt',
+        'CompletedAt',
       ],
-      list.map((r) => [
-        r.id,
-        r.zone,
-        r.pickup,
-        r.dropoff,
-        r.distanceKm,
-        r.vehicleType,
-        r.fare,
-        r.paymentMethod,
-        r.transactionId || '',
-        r.status,
-        r.passengerName,
-        r.passengerPhone,
-        r.driverName || '',
-        r.driverPhone || '',
-        r.driverVehicleNumber || '',
-        new Date(r.createdAt).toISOString(),
-      ])
+      list.map((r) => {
+        const safeFare = Number.isFinite(r.fare) && r.fare > 0 ? r.fare : 0;
+        const tripComm =
+          typeof r.commissionAmount === 'number' && Number.isFinite(r.commissionAmount)
+            ? r.commissionAmount
+            : calculateCommissionAmount(
+                safeFare,
+                stats.commissionRate,
+                stats.commissionMode,
+                stats.fixedCommissionAmount
+              );
+        const netEarning = Math.max(0, safeFare - tripComm);
+        return [
+          r.id,
+          r.zone,
+          r.pickup,
+          r.dropoff,
+          Number.isFinite(r.distanceKm) ? r.distanceKm : 0,
+          r.vehicleType,
+          safeFare,
+          tripComm,
+          netEarning,
+          r.paymentMethod,
+          r.transactionId || '',
+          r.status,
+          r.passengerName,
+          r.passengerPhone,
+          r.driverName || '',
+          r.driverPhone || '',
+          r.driverVehicleNumber || '',
+          new Date(r.createdAt).toISOString(),
+          r.status === 'completed' ? new Date(r.updatedAt).toISOString() : '',
+        ];
+      })
     );
     showExportToast('রাইড রিপোর্ট CSV ডাউনলোড হয়েছে।');
   }
@@ -1694,12 +1871,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (!ensureAdminSession()) return;
     downloadJsonFile(`goti-ride-publish-config-${dateStamp()}.json`, {
       appInfo: {
-        name: 'Goti Ride',
+        name: 'GOTI RIDE',
         banglaName: 'গতি রাইড',
-        shortName: 'Goti Ride',
+        shortName: 'GOTI RIDE',
         suggestedAndroidPackageId: 'com.gotiride.app',
         version: '1.0.0',
-        themeColor: '#059669',
+        themeColor: '#0b5e43',
         backgroundColor: '#ffffff',
         display: 'standalone',
         liveUrl: typeof window !== 'undefined' ? window.location.origin : '',
@@ -1711,7 +1888,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         storageBucket: firebaseConfig?.storageBucket || '',
         messagingSenderId: firebaseConfig?.messagingSenderId || '',
         appId: firebaseConfig?.appId || '',
-        collections: ['users', 'drivers', 'fares_zones', 'rides'],
+        collections: [
+          'users',
+          'drivers',
+          'fares_zones',
+          'rides',
+          'rides/{rideId}/messages',
+          'wallet_topups',
+          'locations',
+          'commission_payments',
+        ],
       },
       serviceZones: faresZones.zones,
       vehicleFares: faresZones.fares,
@@ -2290,7 +2476,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
           <button
             type="button"
-            onClick={onResetDemoData}
+            onClick={() => {
+              if (!ensureAdminSession()) return;
+              setConfirmDialog({
+                title: 'ডেমো ডাটাবেস রিসেট নিশ্চিত করুন',
+                message:
+                  'ডেমো রিসেট করলে বর্তমান ব্রাউজারের লোকাল টেস্ট ডাটা পুনরায় ডিফল্ট অবস্থায় ফিরে যাবে। আপনি কি নিশ্চিত?',
+                confirmLabel: 'হ্যাঁ, রিসেট করুন',
+                danger: true,
+                onConfirm: async () => {
+                  await onResetDemoData();
+                  showExportToast('ডেমো ডাটা রিসেট করা হয়েছে।');
+                },
+              });
+            }}
             className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -2473,6 +2672,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </div>
       )}
 
+      {actionErrorBanner && (
+        <div className="mx-5 mt-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 flex items-center justify-between gap-2">
+          <span>{actionErrorBanner}</span>
+          <button
+            type="button"
+            onClick={() => setActionErrorBanner('')}
+            className="p-1 rounded-lg hover:bg-rose-100 text-rose-700 cursor-pointer"
+            aria-label="বার্তা বন্ধ করুন"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Tab Content */}
       <div className="p-5">
         {/* 1. ALL RIDES MONITOR */}
@@ -2569,6 +2782,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (!ensureAdminSession()) return;
                     downloadJsonFile(`goti-ride-trips-${dateStamp()}.json`, filteredRides);
                     showExportToast('রাইড ডেটা JSON ডাউনলোড হয়েছে।');
                   }}
@@ -2646,7 +2860,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               {r.pickup} → {r.dropoff}
                             </div>
                             <div className="text-[11px] text-slate-500 font-mono-nums">
-                              {r.zone} · {r.distanceKm.toFixed(1)} কিমি
+                              {r.zone} · {(Number.isFinite(r.distanceKm) ? r.distanceKm : 0).toFixed(1)} কিমি
                             </div>
                             <div className="text-[10px] text-slate-400 font-mono-nums mt-0.5">
                               {new Date(r.createdAt).toLocaleDateString('bn-BD', {
@@ -2784,19 +2998,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
                 />
               </div>
+              {userFormError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700">
+                  {userFormError}
+                </div>
+              )}
               <div className="flex gap-2">
                 <button
                   type="submit"
-                  className="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  disabled={userSaving}
+                  className="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Plus className="w-4 h-4" />
-                  {editingUserId ? 'আপডেট করুন' : 'যাত্রী যোগ করুন'}
+                  {userSaving
+                    ? 'সংরক্ষণ হচ্ছে...'
+                    : editingUserId
+                      ? 'আপডেট করুন'
+                      : 'যাত্রী যোগ করুন'}
                 </button>
                 {editingUserId && (
                   <button
                     type="button"
                     onClick={() => {
                       setEditingUserId(null);
+                      setUserFormError('');
                       setUserForm({ name: '', phone: '', password: '' });
                     }}
                     className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold cursor-pointer"
@@ -2886,11 +3111,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              onUpdateUser(u.id, {
-                                status: u.status === 'active' ? 'blocked' : 'active',
-                              })
-                            }
+                            onClick={async () => {
+                              if (!ensureAdminSession()) return;
+                              setActionErrorBanner('');
+                              try {
+                                await onUpdateUser(u.id, {
+                                  status: u.status === 'active' ? 'blocked' : 'active',
+                                });
+                              } catch (err) {
+                                setActionErrorBanner(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'যাত্রীর অবস্থা পরিবর্তন করা যায়নি।'
+                                );
+                              }
+                            }}
                             className={`p-2 rounded-lg cursor-pointer ${
                               u.status === 'active'
                                 ? 'text-amber-600 hover:bg-amber-50'
@@ -2906,7 +3141,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onDeleteUser(u.id)}
+                            onClick={() => {
+                              if (!ensureAdminSession()) return;
+                              setConfirmDialog({
+                                title: 'যাত্রী মুছে ফেলা নিশ্চিত করুন',
+                                message: `আপনি কি যাত্রী "${u.name}" (${u.phone})-কে স্থায়ীভাবে মুছে ফেলতে চান?`,
+                                confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
+                                danger: true,
+                                onConfirm: async () => {
+                                  await onDeleteUser(u.id);
+                                  if (editingUserId === u.id) {
+                                    setEditingUserId(null);
+                                    setUserForm({ name: '', phone: '', password: '' });
+                                    setUserFormError('');
+                                  }
+                                  showExportToast(`যাত্রী "${u.name}"-কে মুছে ফেলা হয়েছে।`);
+                                },
+                              });
+                            }}
                             className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
                             title="মুছে ফেলুন"
                           >
@@ -3264,10 +3516,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="flex gap-2">
                   <button
                     type="submit"
-                    className="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    disabled={driverSaving}
+                    className="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                   >
                     <Plus className="w-4 h-4" />
-                    {editingDriverId ? 'আপডেট করুন' : 'রাইডার যোগ করুন'}
+                    {driverSaving
+                      ? 'সংরক্ষণ হচ্ছে...'
+                      : editingDriverId
+                        ? 'আপডেট করুন'
+                        : 'রাইডার যোগ করুন'}
                   </button>
                   {editingDriverId && (
                     <button
@@ -3422,7 +3679,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       ) : (
                         filteredDrivers.map((d) => {
                           const rInfo = driverRatingMap.get(d.id);
-                          const avgRating = rInfo ? (rInfo.total / rInfo.count).toFixed(1) : null;
+                          const avgRating =
+                            rInfo && rInfo.count > 0 && Number.isFinite(rInfo.total / rInfo.count)
+                              ? (rInfo.total / rInfo.count).toFixed(1)
+                              : null;
                           const fin = driverFinancialMap.get(d.id);
                           const isLight = d.vehicleType === 'ভ্যান' || d.vehicleType === 'ইজিবাইক';
                           return (
@@ -3548,7 +3808,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   {d.status !== 'approved' && (
                                     <button
                                       type="button"
-                                      onClick={() => onUpdateDriver(d.id, { status: 'approved' })}
+                                      onClick={async () => {
+                                        if (!ensureAdminSession()) return;
+                                        setActionErrorBanner('');
+                                        try {
+                                          await onUpdateDriver(d.id, { status: 'approved' });
+                                        } catch (err) {
+                                          setActionErrorBanner(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'রাইডার অনুমোদন করা যায়নি।'
+                                          );
+                                        }
+                                      }}
                                       className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                                       title="অনুমোদন দিন · Approve"
                                     >
@@ -3559,9 +3831,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   {d.status !== 'suspended' && (
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        onUpdateDriver(d.id, { status: 'suspended', isOnline: false })
-                                      }
+                                      onClick={async () => {
+                                        if (!ensureAdminSession()) return;
+                                        setActionErrorBanner('');
+                                        try {
+                                          await onUpdateDriver(d.id, { status: 'suspended', isOnline: false });
+                                        } catch (err) {
+                                          setActionErrorBanner(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'রাইডার স্থগিত করা যায়নি।'
+                                          );
+                                        }
+                                      }}
                                       className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                                       title="সাময়িক স্থগিত · Suspend"
                                     >
@@ -3572,9 +3854,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   {d.status !== 'blocked' && (
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        onUpdateDriver(d.id, { status: 'blocked', isOnline: false })
-                                      }
+                                      onClick={async () => {
+                                        if (!ensureAdminSession()) return;
+                                        setActionErrorBanner('');
+                                        try {
+                                          await onUpdateDriver(d.id, { status: 'blocked', isOnline: false });
+                                        } catch (err) {
+                                          setActionErrorBanner(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'রাইডার ব্লক করা যায়নি।'
+                                          );
+                                        }
+                                      }}
                                       className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                                       title="ব্লক করুন · Block"
                                     >
@@ -3614,7 +3906,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => onDeleteDriver(d.id)}
+                                    onClick={() => {
+                                      if (!ensureAdminSession()) return;
+                                      setConfirmDialog({
+                                        title: 'রাইডার মুছে ফেলা নিশ্চিত করুন',
+                                        message: `আপনি কি রাইডার "${d.name}" (${d.phone})-কে স্থায়ীভাবে মুছে ফেলতে চান?`,
+                                        confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
+                                        danger: true,
+                                        onConfirm: async () => {
+                                          await onDeleteDriver(d.id);
+                                          if (editingDriverId === d.id) {
+                                            setEditingDriverId(null);
+                                            setDriverFormError('');
+                                          }
+                                          if (selectedDriverDetailId === d.id) {
+                                            setSelectedDriverDetailId(null);
+                                          }
+                                          if (payCommissionDriver?.id === d.id) {
+                                            setPayCommissionDriver(null);
+                                          }
+                                          showExportToast(`রাইডার "${d.name}"-কে মুছে ফেলা হয়েছে।`);
+                                        },
+                                      });
+                                    }}
                                     className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
                                     title="মুছে ফেলুন"
                                   >
@@ -3811,7 +4125,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => setDetailPayOpen((v) => !v)}
+                          onClick={() => {
+                            if (detailPayOpen) {
+                              setDetailPayOpen(false);
+                            } else {
+                              setDetailPayAmount(
+                                String(fin && fin.remainingDue > 0 ? fin.remainingDue : 50)
+                              );
+                              setDetailPayError('');
+                              setDetailPayNote('');
+                              setDetailPayOpen(true);
+                            }
+                          }}
                           className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Coins className="w-3.5 h-3.5" />
@@ -3994,11 +4319,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             </thead>
                             <tbody className="divide-y divide-slate-100">
                               {driverTrips.map((r) => {
+                                const safeFare = Number.isFinite(r.fare) && r.fare > 0 ? r.fare : 0;
+                                const safeDist = Number.isFinite(r.distanceKm) ? r.distanceKm : 0;
                                 const tripComm =
-                                  typeof r.commissionAmount === 'number'
+                                  typeof r.commissionAmount === 'number' && Number.isFinite(r.commissionAmount)
                                     ? r.commissionAmount
                                     : calculateCommissionAmount(
-                                        r.fare,
+                                        safeFare,
                                         stats.commissionRate,
                                         stats.commissionMode,
                                         stats.fixedCommissionAmount
@@ -4022,17 +4349,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                         {r.pickup} → {r.dropoff}
                                       </div>
                                       <div className="text-[10px] text-slate-500 font-mono-nums">
-                                        {r.distanceKm.toFixed(1)} কিমি · {r.passengerName}
+                                        {safeDist.toFixed(1)} কিমি · {r.passengerName}
                                       </div>
                                     </td>
                                     <td className="py-2 px-3 text-right font-mono-nums font-bold text-slate-900">
-                                      ৳{r.fare}
+                                      ৳{safeFare}
                                     </td>
                                     <td className="py-2 px-3 text-right font-mono-nums font-bold text-amber-700">
                                       ৳{tripComm}
                                     </td>
                                     <td className="py-2 px-3 text-right font-mono-nums font-bold text-emerald-700">
-                                      ৳{Math.max(0, r.fare - tripComm)}
+                                      ৳{Math.max(0, safeFare - tripComm)}
                                     </td>
                                   </tr>
                                 );
@@ -4117,12 +4444,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           {selectedDriverDetail.status !== 'approved' && (
                             <button
                               type="button"
-                              onClick={() =>
-                                onUpdateDriver(selectedDriverDetail.id, {
-                                  status: 'approved',
-                                  adminNote: sanitizeText(detailAdminNote, 200),
-                                })
-                              }
+                              onClick={async () => {
+                                if (!ensureAdminSession()) return;
+                                setActionErrorBanner('');
+                                try {
+                                  await onUpdateDriver(selectedDriverDetail.id, {
+                                    status: 'approved',
+                                    adminNote: sanitizeText(detailAdminNote, 200),
+                                  });
+                                } catch (err) {
+                                  setActionErrorBanner(
+                                    err instanceof Error ? err.message : 'রাইডার অনুমোদন করা যায়নি।'
+                                  );
+                                }
+                              }}
                               className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <UserCheck className="w-3.5 h-3.5" />
@@ -4132,13 +4467,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           {selectedDriverDetail.status !== 'suspended' && (
                             <button
                               type="button"
-                              onClick={() =>
-                                onUpdateDriver(selectedDriverDetail.id, {
-                                  status: 'suspended',
-                                  isOnline: false,
-                                  adminNote: sanitizeText(detailAdminNote, 200),
-                                })
-                              }
+                              onClick={async () => {
+                                if (!ensureAdminSession()) return;
+                                setActionErrorBanner('');
+                                try {
+                                  await onUpdateDriver(selectedDriverDetail.id, {
+                                    status: 'suspended',
+                                    isOnline: false,
+                                    adminNote: sanitizeText(detailAdminNote, 200),
+                                  });
+                                } catch (err) {
+                                  setActionErrorBanner(
+                                    err instanceof Error ? err.message : 'রাইডার স্থগিত করা যায়নি।'
+                                  );
+                                }
+                              }}
                               className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <PauseCircle className="w-3.5 h-3.5" />
@@ -4148,13 +4491,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           {selectedDriverDetail.status !== 'blocked' && (
                             <button
                               type="button"
-                              onClick={() =>
-                                onUpdateDriver(selectedDriverDetail.id, {
-                                  status: 'blocked',
-                                  isOnline: false,
-                                  adminNote: sanitizeText(detailAdminNote, 200),
-                                })
-                              }
+                              onClick={async () => {
+                                if (!ensureAdminSession()) return;
+                                setActionErrorBanner('');
+                                try {
+                                  await onUpdateDriver(selectedDriverDetail.id, {
+                                    status: 'blocked',
+                                    isOnline: false,
+                                    adminNote: sanitizeText(detailAdminNote, 200),
+                                  });
+                                } catch (err) {
+                                  setActionErrorBanner(
+                                    err instanceof Error ? err.message : 'রাইডার ব্লক করা যায়নি।'
+                                  );
+                                }
+                              }}
                               className="h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <Ban className="w-3.5 h-3.5" />
@@ -4165,10 +4516,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                         <button
                           type="button"
-                          onClick={async () => {
+                          onClick={() => {
+                            if (!ensureAdminSession()) return;
                             const targetId = selectedDriverDetail.id;
-                            setSelectedDriverDetailId(null);
-                            await onDeleteDriver(targetId);
+                            const targetName = selectedDriverDetail.name;
+                            const targetPhone = selectedDriverDetail.phone;
+                            setConfirmDialog({
+                              title: 'রাইডার মুছে ফেলা নিশ্চিত করুন',
+                              message: `আপনি কি রাইডার "${targetName}" (${targetPhone})-কে স্থায়ীভাবে মুছে ফেলতে চান?`,
+                              confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
+                              danger: true,
+                              onConfirm: async () => {
+                                setSelectedDriverDetailId(null);
+                                await onDeleteDriver(targetId);
+                                if (editingDriverId === targetId) {
+                                  setEditingDriverId(null);
+                                  setDriverFormError('');
+                                }
+                                if (payCommissionDriver?.id === targetId) {
+                                  setPayCommissionDriver(null);
+                                }
+                                showExportToast(`রাইডার "${targetName}"-কে মুছে ফেলা হয়েছে।`);
+                              },
+                            });
                           }}
                           className="h-9 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
@@ -4199,13 +4569,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
               <button
                 type="button"
+                disabled={faresSaving}
                 onClick={handleSaveFares}
-                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shadow-xs"
               >
                 <Save className="w-4 h-4" />
-                <span>ভাড়া সেটিংস সংরক্ষণ করুন</span>
+                <span>{faresSaving ? 'সংরক্ষণ হচ্ছে...' : 'ভাড়া সেটিংস সংরক্ষণ করুন'}</span>
               </button>
             </div>
+
+            {faresError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                {faresError}
+              </div>
+            )}
 
             {faresSavedNotice && (
               <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
@@ -4838,10 +5215,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  disabled={walletSettingsSaving}
+                  className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Save className="w-4 h-4" />
-                  সেটিংস সংরক্ষণ করুন
+                  {walletSettingsSaving ? 'সংরক্ষণ হচ্ছে...' : 'সেটিংস সংরক্ষণ করুন'}
                 </button>
               </form>
 
@@ -5030,9 +5408,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <td className="py-2.5 px-3 text-right">
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={async () => {
                                     if (!ensureAdminSession()) return;
-                                    onUpdateDriver(d.id, { walletBalance: bal + 100 });
+                                    setWalletActionError('');
+                                    try {
+                                      await onUpdateDriver(d.id, { walletBalance: bal + 100 });
+                                      showExportToast(`${d.name}-এর ওয়ালেটে +৳১০০ যোগ করা হয়েছে।`);
+                                    } catch (err) {
+                                      setWalletActionError(
+                                        err instanceof Error ? err.message : 'ওয়ালেট ব্যালেন্স যোগ করা যায়নি।'
+                                      );
+                                    }
                                   }}
                                   className="h-8 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold cursor-pointer"
                                 >
@@ -5363,7 +5749,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <div className="text-[11px] text-slate-500">{loc.district}</div>
                           </td>
                           <td className="py-3 px-3.5 font-mono-nums text-[11px] text-slate-600">
-                            {typeof loc.lat === 'number' && typeof loc.lng === 'number'
+                            {typeof loc.lat === 'number' &&
+                            Number.isFinite(loc.lat) &&
+                            typeof loc.lng === 'number' &&
+                            Number.isFinite(loc.lng)
                               ? `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`
                               : 'নির্ধারিত নয়'}
                           </td>
@@ -5391,7 +5780,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeleteCustomLocation(loc)}
+                                onClick={() => {
+                                  if (!ensureAdminSession()) return;
+                                  setConfirmDialog({
+                                    title: 'লোকেশন মুছে ফেলা নিশ্চিত করুন',
+                                    message: `আপনি কি লোকেশন "${loc.nameBn}"-কে তালিকা থেকে মুছে ফেলতে চান?`,
+                                    confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
+                                    danger: true,
+                                    onConfirm: async () => {
+                                      await handleDeleteCustomLocation(loc);
+                                    },
+                                  });
+                                }}
                                 className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
                                 title="মুছে ফেলুন"
                               >
@@ -5807,12 +6207,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
                 />
               </div>
+              {zoneError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700">
+                  {zoneError}
+                </div>
+              )}
               <button
                 type="submit"
-                className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                disabled={zoneBusy}
+                className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
                 <Plus className="w-4 h-4" />
-                জোন যোগ করুন · Add Zone
+                {zoneBusy ? 'যোগ হচ্ছে...' : 'জোন যোগ করুন · Add Zone'}
               </button>
             </form>
 
@@ -5902,7 +6308,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       {faresZones.zones.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteZone(z.id)}
+                          onClick={() => {
+                            if (!ensureAdminSession()) return;
+                            setConfirmDialog({
+                              title: 'সার্ভিস জোন মুছে ফেলা নিশ্চিত করুন',
+                              message: `আপনি কি সার্ভিস জোন "${z.nameBn}"-কে মুছে ফেলতে চান?`,
+                              confirmLabel: 'হ্যাঁ, মুছুন',
+                              danger: true,
+                              onConfirm: async () => {
+                                await handleDeleteZone(z.id);
+                              },
+                            });
+                          }}
                           className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
                         >
                           মুছুন
@@ -6329,6 +6746,74 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           );
         }}
       />
+
+      {/* In-App Destructive Action Confirmation Dialog (No Browser Dialogs) */}
+      {confirmDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmDialog.title}
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                {confirmDialog.title}
+              </h3>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmDialog(null)}
+                className="w-7 h-7 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 flex items-center justify-center cursor-pointer disabled:opacity-50"
+                aria-label="বন্ধ করুন"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {confirmDialog.message}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmDialog(null)}
+                className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={async () => {
+                  if (confirmBusy) return;
+                  setActionErrorBanner('');
+                  setConfirmBusy(true);
+                  try {
+                    await confirmDialog.onConfirm();
+                    setConfirmDialog(null);
+                  } catch (err) {
+                    setActionErrorBanner(
+                      err instanceof Error ? err.message : 'অপারেশন সম্পন্ন করা যায়নি।'
+                    );
+                    setConfirmDialog(null);
+                  } finally {
+                    setConfirmBusy(false);
+                  }
+                }}
+                className={`h-9 px-4 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                  confirmDialog.danger
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {confirmBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{confirmBusy ? 'অপেক্ষা করুন...' : confirmDialog.confirmLabel}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -203,6 +203,8 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
   const [transactionId, setTransactionId] = useState('');
   const [bookingBusy, setBookingBusy] = useState(false);
   const [bookingError, setBookingError] = useState('');
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState('');
 
   function resolveKnownCoords(nameBn: string, preferredZone?: typeof currentZone): LatLngTuple | null {
     const clean = nameBn.trim().toLowerCase();
@@ -286,7 +288,11 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
   );
 
   const totalSpent = useMemo(
-    () => completedPassengerRides.reduce((sum, r) => sum + r.fare, 0),
+    () =>
+      completedPassengerRides.reduce(
+        (sum, r) => sum + (Number.isFinite(r.fare) && r.fare > 0 ? r.fare : 0),
+        0
+      ),
     [completedPassengerRides]
   );
 
@@ -312,7 +318,13 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
   const driverRatingMap = useMemo(() => {
     const map = new Map<string, { total: number; count: number }>();
     for (const r of rides) {
-      if (r.driverId && r.ratingByPassenger) {
+      if (
+        r.driverId &&
+        typeof r.ratingByPassenger === 'number' &&
+        Number.isFinite(r.ratingByPassenger) &&
+        r.ratingByPassenger >= 1 &&
+        r.ratingByPassenger <= 5
+      ) {
         const cur = map.get(r.driverId) || { total: 0, count: 0 };
         map.set(r.driverId, { total: cur.total + r.ratingByPassenger, count: cur.count + 1 });
       }
@@ -650,7 +662,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                       নিকটস্থ এ্যাম্বুলেন্স চালক · Available Ambulances
                     </span>
                     <span className="font-mono-nums text-[11px] font-semibold text-rose-700">
-                      রুট: {distanceKm.toFixed(1)} km · ৳{ambulanceEstimatedFare}
+                      রুট: {(Number.isFinite(distanceKm) ? distanceKm : 0).toFixed(1)} km · ৳{Number.isFinite(ambulanceEstimatedFare) ? ambulanceEstimatedFare : 0}
                     </span>
                   </div>
 
@@ -662,9 +674,10 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                     <div className="space-y-2">
                       {prioritizedAmbulanceDrivers.map((amb) => {
                         const rStats = driverRatingMap.get(amb.id);
-                        const avgRating = rStats
-                          ? (rStats.total / rStats.count).toFixed(1)
-                          : null;
+                        const avgRating =
+                          rStats && rStats.count > 0 && Number.isFinite(rStats.total / rStats.count)
+                            ? (rStats.total / rStats.count).toFixed(1)
+                            : null;
                         return (
                           <div
                             key={amb.id}
@@ -932,7 +945,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                   গাড়ি নির্বাচন করুন · Choose Vehicle
                 </h3>
                 <span className="text-[11px] text-emerald-700 font-bold font-mono-nums">
-                  {distanceMethodLabelBn}: {distanceKm.toFixed(1)} কিমি
+                  {distanceMethodLabelBn}: {(Number.isFinite(distanceKm) ? distanceKm : 0).toFixed(1)} কিমি
                 </span>
               </div>
 
@@ -1026,7 +1039,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                   <div className="flex items-center justify-between">
                     <span>মোট দূরত্ব ({distanceMethodLabelBn})</span>
                     <span className="font-mono-nums font-semibold">
-                      {distanceKm.toFixed(1)} কিমি
+                      {(Number.isFinite(distanceKm) ? distanceKm : 0).toFixed(1)} কিমি
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
@@ -1037,7 +1050,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                   </div>
                   <div className="flex items-center justify-between">
                     <span>
-                      দূরত্ব চার্জ ({distanceKm.toFixed(1)} কিমি × ৳{selectedFareConfig.perKmRate}/কিমি)
+                      দূরত্ব চার্জ ({(Number.isFinite(distanceKm) ? distanceKm : 0).toFixed(1)} কিমি × ৳{selectedFareConfig.perKmRate}/কিমি)
                     </span>
                     <span className="font-mono-nums font-semibold">
                       ৳{selectedBreakdown.distanceCharge}
@@ -1297,13 +1310,13 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                           {displayRide.vehicleType}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono-nums">
-                          {displayRide.distanceKm.toFixed(1)} km · {displayRide.paymentMethod}
+                          {(Number.isFinite(displayRide.distanceKm) ? displayRide.distanceKm : 0).toFixed(1)} km · {displayRide.paymentMethod}
                           {displayRide.transactionId ? ` (${displayRide.transactionId})` : ''}
                         </div>
                       </div>
                     </div>
                     <div className="text-lg font-bold font-mono-nums text-emerald-700">
-                      ৳{displayRide.fare}
+                      ৳{Number.isFinite(displayRide.fare) ? displayRide.fare : 0}
                     </div>
                   </div>
 
@@ -1315,15 +1328,18 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                         </div>
                         <div className="text-sm font-bold text-slate-900 flex items-center gap-1.5 truncate">
                           <span>{displayRide.driverName}</span>
-                          {driverRatingMap.get(displayRide.driverId) && (
-                            <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-amber-600">
-                              <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
-                              {(
-                                driverRatingMap.get(displayRide.driverId)!.total /
-                                driverRatingMap.get(displayRide.driverId)!.count
-                              ).toFixed(1)}
-                            </span>
-                          )}
+                          {(() => {
+                            const rStats = driverRatingMap.get(displayRide.driverId);
+                            if (!rStats || rStats.count <= 0) return null;
+                            const avg = rStats.total / rStats.count;
+                            if (!Number.isFinite(avg)) return null;
+                            return (
+                              <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-amber-600">
+                                <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                                {avg.toFixed(1)}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div className="text-xs text-slate-600 font-mono-nums truncate">
                           {displayRide.driverVehicleNumber} · {displayRide.driverPhone}
@@ -1378,13 +1394,36 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                   )}
 
                   {['searching', 'accepted', 'arrived'].includes(displayRide.status) && (
-                    <button
-                      type="button"
-                      onClick={() => onCancelRide(displayRide.id)}
-                      className="w-full h-11 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-xs transition-colors cursor-pointer"
-                    >
-                      রাইড বাতিল করুন · Cancel Ride
-                    </button>
+                    <div className="space-y-1.5">
+                      {cancelError && (
+                        <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700 font-medium">
+                          {cancelError}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={cancelBusy}
+                        onClick={async () => {
+                          if (cancelBusy) return;
+                          setCancelError('');
+                          setCancelBusy(true);
+                          try {
+                            await onCancelRide(displayRide.id);
+                          } catch (err) {
+                            setCancelError(
+                              err instanceof Error
+                                ? err.message
+                                : 'রাইড বাতিল করা যায়নি। পুনরায় চেষ্টা করুন।'
+                            );
+                          } finally {
+                            setCancelBusy(false);
+                          }
+                        }}
+                        className="w-full h-11 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 font-semibold text-xs transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        {cancelBusy ? 'বাতিল হচ্ছে...' : 'রাইড বাতিল করুন · Cancel Ride'}
+                      </button>
+                    </div>
                   )}
 
                   {(displayRide.status === 'completed' || displayRide.status === 'cancelled') && (
@@ -1489,7 +1528,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                       <span className="text-slate-600 truncate">{r.zone}</span>
                     </div>
                     <span className="text-sm font-bold font-mono-nums text-emerald-700 shrink-0">
-                      ৳{r.fare}
+                      ৳{Number.isFinite(r.fare) ? r.fare : 0}
                     </span>
                   </div>
 
@@ -1511,7 +1550,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
                       })}
                     </span>
                     <span className="font-mono-nums">
-                      {r.distanceKm.toFixed(1)} km · {r.paymentMethod}
+                      {(Number.isFinite(r.distanceKm) ? r.distanceKm : 0).toFixed(1)} km · {r.paymentMethod}
                     </span>
                   </div>
 

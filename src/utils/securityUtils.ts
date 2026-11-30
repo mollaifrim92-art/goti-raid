@@ -412,14 +412,11 @@ export async function resetAdminPasswordWithOwnerAuth(
 }
 
 export function issueAdminSessionToken(): string {
-  const bytes = new Uint8Array(24);
-  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+  if (typeof globalThis === 'undefined' || !globalThis.crypto?.getRandomValues) {
+    throw new Error('নিরাপদ সেশন টোকেন তৈরির জন্য Web Crypto API প্রয়োজন।');
   }
+  const bytes = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(bytes);
   const token = Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');

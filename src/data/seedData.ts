@@ -11,6 +11,7 @@ import {
   Zone,
 } from '../types';
 import { getPointLatLng, haversineDistanceKm } from '../utils/narailGeo';
+export { haversineDistanceKm };
 import { LOHAGARA_97_LOCATIONS } from './lohagaraLocations';
 import { JESSORE_86_LOCATIONS } from './jessoreLocations';
 import { REGIONAL_41_LOCATIONS } from './regionalLocations';
@@ -1221,35 +1222,50 @@ export function calculateFareBreakdown(
     pricing?.fareRoundingStep === 10 || pricing?.fareRoundingStep === 1
       ? pricing.fareRoundingStep
       : DEFAULT_FARE_ROUNDING_STEP;
-  if (!fareConfig || distanceKm <= 0) {
+  const safeCfgBase =
+    fareConfig && Number.isFinite(fareConfig.baseFare) ? Math.max(0, Math.round(fareConfig.baseFare)) : 0;
+  const safeCfgMin =
+    fareConfig && Number.isFinite(fareConfig.minFare ?? fareConfig.baseFare)
+      ? Math.max(0, Math.round((fareConfig.minFare ?? fareConfig.baseFare) || 0))
+      : safeCfgBase;
+
+  if (!fareConfig || !Number.isFinite(distanceKm) || distanceKm <= 0) {
     return {
-      baseFare: fareConfig?.baseFare ?? 0,
+      baseFare: safeCfgBase,
       distanceCharge: 0,
       extraCharge: 0,
       subtotal: 0,
       adjustmentPercent: 0,
       adjustmentAmount: 0,
-      minFare: fareConfig?.minFare ?? fareConfig?.baseFare ?? 0,
+      minFare: safeCfgMin,
       roundingStep: step,
       finalFare: 0,
       minFareApplied: false,
     };
   }
 
-  const baseFare = Math.max(0, Math.round(fareConfig.baseFare || 0));
-  const perKmRate = Math.max(0, Math.round(fareConfig.perKmRate || 0));
-  const minFare = Math.max(0, Math.round(fareConfig.minFare ?? baseFare));
-  const vehicleExtra = Math.max(0, Math.round(fareConfig.extraCharge || 0));
-  const peakExtra = pricing?.nightPeakEnabled
-    ? Math.max(0, Math.round(pricing.nightPeakCharge || 0))
+  const baseFare = safeCfgBase;
+  const perKmRate = Number.isFinite(fareConfig.perKmRate) ? Math.max(0, Math.round(fareConfig.perKmRate)) : 0;
+  const minFare = safeCfgMin;
+  const vehicleExtra = Number.isFinite(fareConfig.extraCharge)
+    ? Math.max(0, Math.round(fareConfig.extraCharge || 0))
     : 0;
+  const peakExtra =
+    pricing?.nightPeakEnabled && Number.isFinite(pricing.nightPeakCharge)
+      ? Math.max(0, Math.round(pricing.nightPeakCharge || 0))
+      : 0;
   const extraCharge = vehicleExtra + peakExtra;
 
-  const distanceCharge = Math.round(distanceKm * perKmRate);
+  const distanceCharge = Math.max(0, Math.round(distanceKm * perKmRate));
   const subtotal = baseFare + distanceCharge + extraCharge;
 
-  const rawAdj =
-    (pricing?.globalAdjustmentPercent ?? 0) + (fareConfig.adjustmentPercent ?? 0);
+  const globalAdj = Number.isFinite(pricing?.globalAdjustmentPercent)
+    ? (pricing?.globalAdjustmentPercent as number)
+    : 0;
+  const vehicleAdj = Number.isFinite(fareConfig.adjustmentPercent)
+    ? (fareConfig.adjustmentPercent as number)
+    : 0;
+  const rawAdj = globalAdj + vehicleAdj;
   const adjustmentPercent = Math.max(-50, Math.min(200, Math.round(rawAdj)));
   const adjustmentAmount =
     adjustmentPercent !== 0 ? Math.round((subtotal * adjustmentPercent) / 100) : 0;
@@ -1282,7 +1298,9 @@ export function calculateFare(
 
 export function getDriverWalletBalance(driver: Pick<Driver, 'walletBalance'> | undefined | null): number {
   if (!driver) return INITIAL_RIDER_WALLET_BALANCE;
-  return typeof driver.walletBalance === 'number' ? driver.walletBalance : INITIAL_RIDER_WALLET_BALANCE;
+  return typeof driver.walletBalance === 'number' && Number.isFinite(driver.walletBalance)
+    ? driver.walletBalance
+    : INITIAL_RIDER_WALLET_BALANCE;
 }
 
 export function calculateCommissionAmount(
@@ -1291,12 +1309,15 @@ export function calculateCommissionAmount(
   commissionMode: CommissionMode = DEFAULT_COMMISSION_MODE,
   fixedCommissionAmount = DEFAULT_FIXED_COMMISSION
 ): number {
-  if (fare <= 0) return 0;
+  if (!Number.isFinite(fare) || fare <= 0) return 0;
+  const cleanFare = Math.round(fare);
   if (commissionMode === 'fixed') {
-    const cleanFixed = Math.max(0, Math.round(fixedCommissionAmount || 0));
-    return Math.min(fare, cleanFixed);
+    const cleanFixed = Number.isFinite(fixedCommissionAmount)
+      ? Math.max(0, Math.round(fixedCommissionAmount))
+      : 0;
+    return Math.min(cleanFare, cleanFixed);
   }
-  if (commissionRate <= 0) return 0;
-  return Math.round((fare * commissionRate) / 100);
+  if (!Number.isFinite(commissionRate) || commissionRate <= 0) return 0;
+  return Math.max(0, Math.round((cleanFare * commissionRate) / 100));
 }
 

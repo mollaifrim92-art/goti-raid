@@ -20,7 +20,16 @@ export function downloadJsonFile(filename: string, data: unknown) {
 }
 
 function escapeCsvCell(value: string | number | boolean | undefined | null): string {
-  const str = value === undefined || value === null ? '' : String(value);
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '0';
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  let str = value === undefined || value === null ? '' : String(value);
+  if (/^[\s\uFEFF\xA0]*[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }

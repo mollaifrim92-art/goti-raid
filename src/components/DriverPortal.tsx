@@ -170,6 +170,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
   const [tab, setTab] = useState<'requests' | 'active' | 'earnings' | 'wallet' | 'account'>('requests');
   const [rejectedRideIds, setRejectedRideIds] = useState<string[]>([]);
   const [busyRideId, setBusyRideId] = useState<string | null>(null);
+  const [toggleOnlineBusy, setToggleOnlineBusy] = useState(false);
   const [acceptError, setAcceptError] = useState('');
 
   // Top-up Wallet Form State
@@ -274,12 +275,20 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
   }, [completedTrips]);
 
   const todayEarnings = useMemo(
-    () => todayCompletedTrips.reduce((sum, r) => sum + r.fare, 0),
+    () =>
+      todayCompletedTrips.reduce(
+        (sum, r) => sum + (Number.isFinite(r.fare) ? r.fare : 0),
+        0
+      ),
     [todayCompletedTrips]
   );
 
   const totalEarnings = useMemo(
-    () => completedTrips.reduce((sum, r) => sum + r.fare, 0),
+    () =>
+      completedTrips.reduce(
+        (sum, r) => sum + (Number.isFinite(r.fare) ? r.fare : 0),
+        0
+      ),
     [completedTrips]
   );
 
@@ -288,7 +297,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
       completedTrips.reduce(
         (sum, r) =>
           sum +
-          (typeof r.commissionAmount === 'number'
+          (typeof r.commissionAmount === 'number' && Number.isFinite(r.commissionAmount)
             ? r.commissionAmount
             : calculateCommissionAmount(
                 r.fare,
@@ -302,14 +311,20 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
   );
 
   const totalCommissionPaidLedger = useMemo(
-    () => myCommissionPayments.reduce((sum, cp) => sum + cp.amount, 0),
+    () =>
+      myCommissionPayments.reduce(
+        (sum, cp) => sum + (Number.isFinite(cp.amount) ? cp.amount : 0),
+        0
+      ),
     [myCommissionPayments]
   );
 
   const remainingCommissionDue = Math.max(0, totalCommissionPayable - totalCommissionPaidLedger);
 
   const averageRating = useMemo(() => {
-    const rated = completedTrips.filter((r) => typeof r.ratingByPassenger === 'number');
+    const rated = completedTrips.filter(
+      (r) => typeof r.ratingByPassenger === 'number' && Number.isFinite(r.ratingByPassenger)
+    );
     if (rated.length === 0) return null;
     const sum = rated.reduce((acc, r) => acc + (r.ratingByPassenger || 0), 0);
     return (sum / rated.length).toFixed(1);
@@ -352,12 +367,15 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
   }
 
   async function handleToggleOnlineSafe(nextOnline: boolean) {
-    if (!currentDriver) return;
+    if (!currentDriver || toggleOnlineBusy) return;
     setAcceptError('');
+    setToggleOnlineBusy(true);
     try {
       await onToggleOnline(currentDriver.id, nextOnline);
     } catch (err) {
       setAcceptError(err instanceof Error ? err.message : 'অনলাইন স্ট্যাটাস পরিবর্তন করা যায়নি।');
+    } finally {
+      setToggleOnlineBusy(false);
     }
   }
 
@@ -499,7 +517,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
 
           <button
             type="button"
-            disabled={isAccountRestricted || isWalletBlocked}
+            disabled={isAccountRestricted || isWalletBlocked || toggleOnlineBusy}
             onClick={() => handleToggleOnlineSafe(!currentDriver.isOnline)}
             className={`min-h-[38px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               currentDriver.isOnline && !isAccountRestricted && !isWalletBlocked
@@ -774,10 +792,11 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                 </p>
                 <button
                   type="button"
+                  disabled={toggleOnlineBusy}
                   onClick={() => handleToggleOnlineSafe(true)}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 disabled:bg-emerald-400 text-white text-xs font-bold cursor-pointer"
                 >
-                  অনলাইন হোন · Go Online
+                  {toggleOnlineBusy ? 'অপেক্ষা করুন...' : 'অনলাইন হোন · Go Online'}
                 </button>
               </div>
             ) : incomingRequests.length === 0 ? (
@@ -850,7 +869,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                             ৳{req.fare}
                           </div>
                           <div className="text-[11px] text-slate-500 font-mono-nums">
-                            {req.distanceKm.toFixed(1)} km · {req.paymentMethod}
+                            {(Number.isFinite(req.distanceKm) ? req.distanceKm : 0).toFixed(1)} km · {req.paymentMethod}
                           </div>
                         </div>
                       </div>
@@ -1006,7 +1025,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                     </div>
                     <div className="flex items-center justify-between pt-2 border-t border-slate-100">
                       <span className="text-slate-500 font-mono-nums">
-                        {activeTrip.distanceKm.toFixed(1)} km · {activeTrip.paymentMethod}
+                        {(Number.isFinite(activeTrip.distanceKm) ? activeTrip.distanceKm : 0).toFixed(1)} km · {activeTrip.paymentMethod}
                         {activeTrip.transactionId ? ` (${activeTrip.transactionId})` : ''}
                       </span>
                       <div className="text-right">
@@ -1254,7 +1273,7 @@ export const DriverPortal: React.FC<DriverPortalProps> = ({
                           {trip.pickup} → {trip.dropoff}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono-nums">
-                          {trip.passengerName} · {trip.distanceKm.toFixed(1)} কিমি · {trip.paymentMethod}
+                          {trip.passengerName} · {(Number.isFinite(trip.distanceKm) ? trip.distanceKm : 0).toFixed(1)} কিমি · {trip.paymentMethod}
                         </div>
                         <div className="text-[10px] text-slate-400 font-mono-nums mt-0.5">
                           {new Date(trip.updatedAt).toLocaleDateString('bn-BD', {

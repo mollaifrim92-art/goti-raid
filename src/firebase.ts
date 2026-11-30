@@ -1,6 +1,12 @@
-import { FirebaseApp, initializeApp } from 'firebase/app';
+import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import { Auth, getAuth } from 'firebase/auth';
-import { doc, Firestore, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from 'firebase/firestore';
 import rawFirebaseConfig from '../firebase-applet-config.json';
 
 const env = import.meta.env || ({} as Record<string, string | undefined>);
@@ -60,10 +66,26 @@ let auth: Auth | null = null;
 
 if (isFirebaseConfigured()) {
   try {
-    app = initializeApp(firebaseConfig);
-    db = firebaseConfig.firestoreDatabaseId
-      ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-      : getFirestore(app);
+    app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    try {
+      db =
+        typeof window !== 'undefined'
+          ? initializeFirestore(
+              app,
+              {
+                experimentalForceLongPolling: true,
+                ignoreUndefinedProperties: true,
+              },
+              firebaseConfig.firestoreDatabaseId || undefined
+            )
+          : firebaseConfig.firestoreDatabaseId
+            ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+            : getFirestore(app);
+    } catch {
+      db = firebaseConfig.firestoreDatabaseId
+        ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+        : getFirestore(app);
+    }
     auth = getAuth(app);
   } catch (err) {
     console.warn('Firebase initialization failed, falling back to localStorage:', err);
@@ -105,19 +127,46 @@ export async function testConnection(): Promise<{ ok: boolean; reason?: string }
   if (!db) {
     return { ok: false, reason: 'Firebase keys not configured — using localStorage fallback.' };
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, reason: 'Browser offline — using localStorage fallback.' };
+  }
+
+  const probe = async () => {
+    await getDocFromServer(doc(db!, 'test', 'connection'));
+  };
+
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await probe();
     return { ok: true };
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes('the client is offline')) {
+  } catch (firstErr) {
+    const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    if (firstMsg.includes('permission-denied') || firstMsg.includes('Missing or insufficient permissions')) {
+      return { ok: true };
+    }
+    if (firstMsg.includes('the client is offline') && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      try {
+        await probe();
+        return { ok: true };
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        if (
+          retryMsg.includes('permission-denied') ||
+          retryMsg.includes('Missing or insufficient permissions')
+        ) {
+          return { ok: true };
+        }
+        if (retryMsg.includes('the client is offline')) {
+          console.error('Please check your Firebase configuration.');
+          return { ok: false, reason: 'Firestore client offline — using localStorage fallback.' };
+        }
+        return { ok: false, reason: retryMsg };
+      }
+    }
+    if (firstMsg.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
       return { ok: false, reason: 'Firestore client offline — using localStorage fallback.' };
     }
-    // Permission denied on nonexistent test doc or empty DB still proves server connectivity
-    if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
-      return { ok: true };
-    }
-    return { ok: false, reason: msg };
+    return { ok: false, reason: firstMsg };
   }
 }

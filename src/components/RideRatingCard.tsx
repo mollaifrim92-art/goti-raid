@@ -34,6 +34,7 @@ export const RideRatingCard: React.FC<RideRatingCardProps> = ({
   const [selectedStars, setSelectedStars] = useState<number>(5);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   if (ride.status !== 'completed') return null;
 
@@ -71,9 +72,12 @@ export const RideRatingCard: React.FC<RideRatingCardProps> = ({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (submitting) return;
+    setErrorMsg('');
     setSubmitting(true);
     try {
       await onSubmitRating(ride.id, role, selectedStars, note);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'রেটিং জমা দেওয়া যায়নি।');
     } finally {
       setSubmitting(false);
     }
@@ -129,6 +133,12 @@ export const RideRatingCard: React.FC<RideRatingCardProps> = ({
         placeholder="মন্তব্য লিখুন (ঐচ্ছিক) · Short feedback..."
         className="w-full h-9 px-3 rounded-xl border border-amber-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
       />
+
+      {errorMsg && (
+        <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700">
+          {errorMsg}
+        </div>
+      )}
 
       <button
         type="submit"

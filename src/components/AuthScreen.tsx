@@ -390,7 +390,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setError('আপনার নিবন্ধিত মোবাইল নম্বরটি লিখুন।');
       return;
     }
-    const lockState = checkAuthLockout('forgot_password', cleanPhone);
+    const lockKey = `${role}_${cleanPhone}`;
+    const lockState = checkAuthLockout('forgot_password', lockKey);
     if (lockState.locked) {
       setError(
         `অতিরিক্ত ভুল চেষ্টার কারণে সাময়িকভাবে লক করা হয়েছে। ${lockState.remainingSeconds} সেকেন্ড পর চেষ্টা করুন।`
@@ -399,7 +400,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     const matched = findAccountByPhone(role, cleanPhone);
     if (!matched) {
-      const fail = recordAuthFailure('forgot_password', cleanPhone);
+      const fail = recordAuthFailure('forgot_password', lockKey);
       setError(
         fail.locked
           ? `৫ বার ভুল প্রচেষ্টা! নিরাপত্তার জন্য ${fail.remainingSeconds} সেকেন্ড অপেক্ষা করুন।`

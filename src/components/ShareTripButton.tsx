@@ -20,16 +20,18 @@ export const ShareTripButton: React.FC<ShareTripButtonProps> = ({ ride }) => {
 
   async function handleShare() {
     const shareUrl = typeof window !== 'undefined' ? window.location.origin : '';
+    const safeDist = Number.isFinite(ride.distanceKm) ? ride.distanceKm : 0;
+    const safeFare = Number.isFinite(ride.fare) ? ride.fare : 0;
     const lines = [
       `গতি রাইড · Goti Ride লাইভ ট্রিপ তথ্য`,
       `স্ট্যাটাস: ${STATUS_LABELS[ride.status]}`,
-      `রুট: ${ride.pickup} → ${ride.dropoff} (${ride.zone}, ${ride.distanceKm.toFixed(1)} km)`,
+      `রুট: ${ride.pickup} → ${ride.dropoff} (${ride.zone}, ${safeDist.toFixed(1)} km)`,
       `গাড়ি: ${ride.vehicleType}${ride.driverVehicleNumber ? ` (${ride.driverVehicleNumber})` : ''}`,
       ride.driverName
         ? `রাইডার: ${ride.driverName} (${ride.driverPhone || ''})`
         : 'রাইডার: খোঁজা হচ্ছে...',
       `যাত্রী: ${ride.passengerName}`,
-      `ভাড়া: ৳${ride.fare} (${ride.paymentMethod})`,
+      `ভাড়া: ৳${safeFare} (${ride.paymentMethod})`,
       shareUrl ? `লিঙ্ক: ${shareUrl}` : '',
     ].filter(Boolean);
 

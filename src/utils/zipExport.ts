@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { calculateCommissionAmount, getDriverWalletBalance } from '../data/seedData';
 import { firebaseConfig } from '../firebase';
 import { Driver, FaresZonesConfig, Ride, User } from '../types';
 import { isHashedPassword } from './authUtils';
@@ -24,7 +25,16 @@ const SOURCE_FILE_LOADERS = import.meta.glob(
 ) as Record<string, () => Promise<string>>;
 
 function escapeCsvCell(value: string | number | boolean | undefined | null): string {
-  const str = value === undefined || value === null ? '' : String(value);
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '0';
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  let str = value === undefined || value === null ? '' : String(value);
+  if (/^[\s\uFEFF\xA0]*[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -119,14 +129,17 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
   }));
 
   const completedRides = rides.filter((r) => r.status === 'completed');
-  const totalRevenue = completedRides.reduce((sum, r) => sum + r.fare, 0);
+  const totalRevenue = completedRides.reduce(
+    (sum, r) => sum + (Number.isFinite(r.fare) ? r.fare : 0),
+    0
+  );
 
   zip.file(
     `data-snapshots/full-backup-${dateStamp}.json`,
     JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
-        appName: 'গতি রাইড (Goti Ride)',
+        appName: 'GOTI RIDE (গতি রাইড)',
         summary: {
           totalPassengers: users.length,
           totalDrivers: drivers.length,
@@ -171,7 +184,17 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
   zip.file(
     `data-snapshots/drivers-${dateStamp}.csv`,
     buildCsvString(
-      ['ID', 'Name', 'Phone', 'VehicleType', 'VehicleNumber', 'Status', 'IsOnline', 'CreatedAt'],
+      [
+        'ID',
+        'Name',
+        'Phone',
+        'VehicleType',
+        'VehicleNumber',
+        'Status',
+        'IsOnline',
+        'WalletBalanceBDT',
+        'CreatedAt',
+      ],
       drivers.map((d) => [
         d.id,
         d.name,
@@ -180,6 +203,7 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
         d.vehicleNumber,
         d.status,
         d.isOnline,
+        getDriverWalletBalance(d),
         new Date(d.createdAt).toISOString(),
       ])
     )
@@ -197,6 +221,8 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
         'VehicleType',
         'Emergency',
         'FareBDT',
+        'CommissionBDT',
+        'NetEarningBDT',
         'PaymentMethod',
         'TransactionID',
         'Status',
@@ -207,27 +233,48 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
         'PassengerRating',
         'DriverRating',
         'CreatedAt',
+        'CompletedAt',
       ],
-      rides.map((r) => [
-        r.id,
-        r.zone,
-        r.pickup,
-        r.dropoff,
-        r.distanceKm,
-        r.vehicleType,
-        Boolean(r.isEmergency),
-        r.fare,
-        r.paymentMethod,
-        r.transactionId || '',
-        r.status,
-        r.passengerName,
-        r.passengerPhone,
-        r.driverName || '',
-        r.driverPhone || '',
-        r.ratingByPassenger ?? '',
-        r.ratingByDriver ?? '',
-        new Date(r.createdAt).toISOString(),
-      ])
+      rides.map((r) => {
+        const fare = Number.isFinite(r.fare) ? r.fare : 0;
+        const comm =
+          r.status === 'completed'
+            ? typeof r.commissionAmount === 'number' && Number.isFinite(r.commissionAmount)
+              ? r.commissionAmount
+              : calculateCommissionAmount(
+                  fare,
+                  faresZones.commissionRate,
+                  faresZones.commissionMode,
+                  faresZones.fixedCommissionAmount
+                )
+            : 0;
+        const net = r.status === 'completed' ? Math.max(0, fare - comm) : 0;
+        return [
+          r.id,
+          r.zone,
+          r.pickup,
+          r.dropoff,
+          Number.isFinite(r.distanceKm) ? r.distanceKm : 0,
+          r.vehicleType,
+          Boolean(r.isEmergency),
+          fare,
+          comm,
+          net,
+          r.paymentMethod,
+          r.transactionId || '',
+          r.status,
+          r.passengerName,
+          r.passengerPhone,
+          r.driverName || '',
+          r.driverPhone || '',
+          r.ratingByPassenger ?? '',
+          r.ratingByDriver ?? '',
+          new Date(r.createdAt).toISOString(),
+          r.status === 'completed' && Number.isFinite(r.updatedAt)
+            ? new Date(r.updatedAt).toISOString()
+            : '',
+        ];
+      })
     )
   );
   fileCount += 3;
@@ -238,16 +285,25 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
     JSON.stringify(
       {
         appInfo: {
-          name: 'Goti Ride',
+          name: 'GOTI RIDE',
           banglaName: 'গতি রাইড',
           version: '1.0.0',
-          themeColor: '#059669',
+          themeColor: '#0b5e43',
           liveUrl: typeof window !== 'undefined' ? window.location.origin : '',
         },
         firebase: {
           projectId: firebaseConfig?.projectId || '',
           firestoreDatabaseId: firebaseConfig?.firestoreDatabaseId || '',
-          collections: ['users', 'drivers', 'fares_zones', 'rides', 'rides/{rideId}/messages'],
+          collections: [
+            'users',
+            'drivers',
+            'fares_zones',
+            'rides',
+            'rides/{rideId}/messages',
+            'wallet_topups',
+            'locations',
+            'commission_payments',
+          ],
         },
       },
       null,
