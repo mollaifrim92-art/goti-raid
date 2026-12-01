@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   Archive,
   Ban,
   Calendar,
@@ -67,7 +68,7 @@ import {
   VEHICLE_TYPES,
 } from '../data/seedData';
 import { auth, firebaseConfig } from '../firebase';
-import { generateSafeId } from '../services/dataService';
+import { generateSafeId, isVerifiedFirebaseAdmin } from '../services/dataService';
 import {
   isHashedPassword,
   isValidMobilePhone,
@@ -348,6 +349,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [driverVehicleFilter, setDriverVehicleFilter] = useState<'all' | VehicleType>('all');
   const [selectedDriverDetailId, setSelectedDriverDetailId] = useState<string | null>(null);
   const [detailAdminNote, setDetailAdminNote] = useState('');
+  const [detailStatusBusy, setDetailStatusBusy] = useState(false);
+  const [detailActionError, setDetailActionError] = useState('');
+  const [detailActionSuccess, setDetailActionSuccess] = useState('');
   const [detailPayOpen, setDetailPayOpen] = useState(false);
   const [detailPayAmount, setDetailPayAmount] = useState('');
   const [detailPayMethod, setDetailPayMethod] = useState<PaymentMethod>('Cash');
@@ -356,6 +360,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [detailPayError, setDetailPayError] = useState('');
   const [isAddRiderModalOpen, setIsAddRiderModalOpen] = useState(false);
   const [driverFormError, setDriverFormError] = useState('');
+  const [driverActionBusyId, setDriverActionBusyId] = useState<string | null>(null);
+  const [driverActionError, setDriverActionError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [exportNotice, setExportNotice] = useState('');
   const [actionErrorBanner, setActionErrorBanner] = useState('');
@@ -394,7 +400,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     hospitalName: string;
     emergencyContactPhone: string;
     walletBalance: string;
-    status: 'approved' | 'pending';
+    status: DriverStatus;
   }>({
     name: '',
     phone: '',
@@ -805,6 +811,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   React.useEffect(() => {
     if (selectedDriverDetail) {
       setDetailAdminNote(selectedDriverDetail.adminNote || '');
+      setDetailActionError('');
+      setDetailActionSuccess('');
       const summary = driverFinancialMap.get(selectedDriverDetail.id);
       setDetailPayOpen(false);
       setDetailPayAmount(
@@ -961,10 +969,92 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   }
 
+  function formatAdminError(err: unknown, fallback: string): string {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    if (!raw) return fallback;
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed && typeof parsed.error === 'string') {
+        const inner = parsed.error;
+        if (
+          inner.includes('permission-denied') ||
+          inner.includes('Missing or insufficient permissions')
+        ) {
+          return 'Firestore অনুমতি প্রত্যাখ্যান করেছে (permission-denied)। অনুগ্রহ করে Google অ্যাডমিন অ্যাকাউন্ট (mollaifrim92@gmail.com) যাচাই করুন।';
+        }
+        if (inner.includes('not-found') || inner.includes('No document to update')) {
+          return 'ডাটাবেসে রাইডার ডকুমেন্ট খুঁজে পাওয়া যায়নি। আবার চেষ্টা করুন।';
+        }
+        return inner;
+      }
+    } catch {
+      // plain string error
+    }
+    if (raw.includes('auth/popup-blocked')) {
+      return 'ব্রাউজার Google সাইন-ইন পপ-আপ ব্লক করেছে। অনুগ্রহ করে পপ-আপ অনুমতি দিন এবং উপরের "Google অ্যাডমিন যাচাই করুন" বাটনে ক্লিক করুন।';
+    }
+    if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
+      return 'Google যাচাই পপ-আপ সম্পন্ন হওয়ার আগেই বন্ধ করা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
+    }
+    if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+      return 'ডাটাবেস অনুমতি পাওয়া যায়নি। অনুগ্রহ করে Google অ্যাডমিন অ্যাকাউন্ট (mollaifrim92@gmail.com) যাচাই করে নিন।';
+    }
+    return raw;
+  }
+
+  async function ensureGoogleAdminForWrite(
+    target: 'banner' | 'driver' | 'detail' = 'banner'
+  ): Promise<boolean> {
+    if (connectionMode !== 'firestore' || isVerifiedFirebaseAdmin()) {
+      return true;
+    }
+    if (!auth) {
+      const msg =
+        'Firebase Authentication অনুপলব্ধ। অনুগ্রহ করে ইন্টারনেট ও Firebase কনফিগ পরীক্ষা করুন।';
+      setActionErrorBanner(msg);
+      if (target === 'driver') setDriverActionError(msg);
+      if (target === 'detail') setDetailActionError(msg);
+      return false;
+    }
+    setGoogleAuthBusy(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, provider);
+      const email = (result.user?.email || '').toLowerCase();
+      if (!result.user?.emailVerified || email !== 'mollaifrim92@gmail.com') {
+        await signOut(auth).catch(() => {});
+        const msg = `অননুমোদিত অ্যাকাউন্ট (${email || 'অজানা'})। শুধুমাত্র mollaifrim92@gmail.com দিয়ে অ্যাডমিন অ্যাক্সেস অনুমোদিত।`;
+        setActionErrorBanner(msg);
+        if (target === 'driver') setDriverActionError(msg);
+        if (target === 'detail') setDetailActionError(msg);
+        return false;
+      }
+      if (!isAdminAuth) {
+        const token = issueAdminSessionToken();
+        onAdminAuthenticated(token);
+      }
+      return true;
+    } catch (err) {
+      const msg = formatAdminError(
+        err,
+        'Google অ্যাডমিন অ্যাকাউন্ট যাচাই করা যায়নি।'
+      );
+      setActionErrorBanner(msg);
+      if (target === 'driver') setDriverActionError(msg);
+      if (target === 'detail') setDetailActionError(msg);
+      return false;
+    } finally {
+      setGoogleAuthBusy(false);
+    }
+  }
+
   async function handleGoogleAdminDirectSignIn(mode: 'login' | 'setup' | 'banner' = 'login') {
     setLoginError('');
     setSetupError('');
     setActionErrorBanner('');
+    setDriverActionError('');
+    setDetailActionError('');
     if (!auth) {
       const msg = 'Firebase Authentication অনুপলব্ধ। অনুগ্রহ করে অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।';
       if (mode === 'setup') setSetupError(msg);
@@ -994,8 +1084,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         showExportToast('Google অ্যাডমিন (RBAC) সফলভাবে যাচাই হয়েছে!');
       }
     } catch (err) {
-      const msg =
-        err instanceof Error ? `Google সাইন-ইন ব্যর্থ: ${err.message}` : 'Google সাইন-ইন করা যায়নি।';
+      const msg = formatAdminError(err, 'Google সাইন-ইন করা যায়নি।');
       if (mode === 'setup') setSetupError(msg);
       else if (mode === 'banner') setActionErrorBanner(msg);
       else setLoginError(msg);
@@ -1134,6 +1223,68 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   }
 
+  async function handleDriverStatusChange(
+    driver: Driver,
+    nextStatus: DriverStatus,
+    options: { adminNote?: string; fromDetailModal?: boolean } = {}
+  ) {
+    if (!ensureAdminSession()) return;
+    if (driverActionBusyId || detailStatusBusy) return;
+    setActionErrorBanner('');
+    setDriverActionError('');
+    setDetailActionError('');
+    setDetailActionSuccess('');
+
+    const rbacReady = await ensureGoogleAdminForWrite(
+      options.fromDetailModal ? 'detail' : 'driver'
+    );
+    if (!rbacReady) return;
+
+    if (options.fromDetailModal) {
+      setDetailStatusBusy(true);
+    } else {
+      setDriverActionBusyId(driver.id);
+    }
+    try {
+      await onUpdateDriver(driver.id, {
+        status: nextStatus,
+        ...(nextStatus !== 'approved' ? { isOnline: false } : {}),
+        ...(options.adminNote !== undefined ? { adminNote: options.adminNote } : {}),
+      });
+      const statusLabel =
+        nextStatus === 'approved'
+          ? 'অনুমোদিত (Approved)'
+          : nextStatus === 'suspended'
+            ? 'সাময়িক স্থগিত (Suspended)'
+            : nextStatus === 'blocked'
+              ? 'ব্লকড (Blocked)'
+              : 'অপেক্ষমাণ (Pending)';
+      const successMsg = `রাইডার "${driver.name}" এখন ${statusLabel} অবস্থায় আছেন।`;
+      showExportToast(successMsg);
+      if (options.fromDetailModal) {
+        setDetailActionSuccess(successMsg);
+      }
+    } catch (err) {
+      const msg = formatAdminError(
+        err,
+        nextStatus === 'approved'
+          ? 'রাইডার অনুমোদন করা যায়নি।'
+          : 'রাইডারের স্ট্যাটাস পরিবর্তন করা যায়নি।'
+      );
+      setActionErrorBanner(msg);
+      setDriverActionError(msg);
+      if (options.fromDetailModal) {
+        setDetailActionError(msg);
+      }
+    } finally {
+      if (options.fromDetailModal) {
+        setDetailStatusBusy(false);
+      } else {
+        setDriverActionBusyId(null);
+      }
+    }
+  }
+
   async function handleSaveDriver(e: React.FormEvent) {
     e.preventDefault();
     if (!ensureAdminSession() || driverSaving) return;
@@ -1230,6 +1381,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       return;
     }
 
+    const rbacReady = await ensureGoogleAdminForWrite('driver');
+    if (!rbacReady) {
+      setDriverFormError(
+        'লাইভ ডাটাবেসে সেভ করতে অনুমোদিত Google অ্যাডমিন (mollaifrim92@gmail.com) যাচাই করুন।'
+      );
+      return;
+    }
+
     const vehicleExtras = {
       vehicleModel: isBike || isCar || (!isLightVehicle && cleanModel) ? cleanModel : '',
       licenseNumber: isLightVehicle ? '' : cleanLicense,
@@ -1259,6 +1418,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             | 'hospitalName'
             | 'emergencyContactPhone'
             | 'walletBalance'
+            | 'status'
+            | 'isOnline'
           >
         > & { recoveryAnswer?: string; securityQuestion?: string } = {
           name: cleanName,
@@ -1268,6 +1429,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           vehicleType: driverForm.vehicleType,
           vehicleNumber: cleanPlate,
           walletBalance: Math.round(parsedWallet),
+          status: driverForm.status,
+          ...(driverForm.status !== 'approved' ? { isOnline: false } : {}),
           ...vehicleExtras,
         };
         if (trimmedPass) {
@@ -1319,7 +1482,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         status: 'approved',
       });
     } catch (err) {
-      setDriverFormError(err instanceof Error ? err.message : 'রাইডারের তথ্য সংরক্ষণ করা যায়নি।');
+      setDriverFormError(formatAdminError(err, 'রাইডারের তথ্য সংরক্ষণ করা যায়নি।'));
     } finally {
       setDriverSaving(false);
     }
@@ -1328,6 +1491,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   async function handleToggleRequireApproval() {
     if (!ensureAdminSession()) return;
     setActionErrorBanner('');
+    setDriverActionError('');
+    const rbacReady = await ensureGoogleAdminForWrite('driver');
+    if (!rbacReady) return;
     const nextValue = !requireRiderApproval;
     try {
       await onSaveFaresZones(faresZones.zones, faresZones.fares, {
@@ -1339,9 +1505,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           : 'তাৎক্ষণিক রাইডার অনুমোদন (Auto-Approve) চালু করা হয়েছে।'
       );
     } catch (err) {
-      setActionErrorBanner(
-        err instanceof Error ? err.message : 'রাইডার অনুমোদন সেটিংস পরিবর্তন করা যায়নি।'
+      const msg = formatAdminError(
+        err,
+        'রাইডার অনুমোদন সেটিংস পরিবর্তন করা যায়নি।'
       );
+      setActionErrorBanner(msg);
+      setDriverActionError(msg);
     }
   }
 
@@ -3636,26 +3805,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums font-bold"
                     />
                   </div>
-                  {!editingDriverId && (
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        অ্যাকাউন্ট স্ট্যাটাস · Status
-                      </label>
-                      <select
-                        value={driverForm.status}
-                        onChange={(e) =>
-                          setDriverForm({
-                            ...driverForm,
-                            status: e.target.value as 'approved' | 'pending',
-                          })
-                        }
-                        className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
-                      >
-                        <option value="approved">Approved</option>
-                        <option value="pending">Pending Approval</option>
-                      </select>
-                    </div>
-                  )}
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      অ্যাকাউন্ট স্ট্যাটাস · Status
+                    </label>
+                    <select
+                      value={driverForm.status}
+                      onChange={(e) =>
+                        setDriverForm({
+                          ...driverForm,
+                          status: e.target.value as DriverStatus,
+                        })
+                      }
+                      className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+                    >
+                      <option value="approved">অনুমোদিত · Approved</option>
+                      <option value="pending">অপেক্ষমাণ · Pending Approval</option>
+                      {editingDriverId && (
+                        <>
+                          <option value="suspended">স্থগিত · Suspended</option>
+                          <option value="blocked">ব্লকড · Blocked</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
                 </div>
 
                 {driverFormError && (
@@ -3810,6 +3983,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   ))}
                 </div>
 
+                {driverActionError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                      <span>{driverActionError}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {connectionMode === 'firestore' && !isFirebaseAdminConnected && (
+                        <button
+                          type="button"
+                          disabled={googleAuthBusy}
+                          onClick={() => handleGoogleAdminDirectSignIn('banner')}
+                          className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          {googleAuthBusy ? 'যাচাই চলছে...' : 'Google যাচাই করুন'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setDriverActionError('')}
+                        className="p-1 rounded-lg hover:bg-rose-100 text-rose-700 cursor-pointer"
+                        aria-label="বার্তা বন্ধ করুন"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="overflow-x-auto border border-slate-200 rounded-xl">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
@@ -3959,43 +4161,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   {d.status !== 'approved' && (
                                     <button
                                       type="button"
-                                      onClick={async () => {
-                                        if (!ensureAdminSession()) return;
-                                        setActionErrorBanner('');
-                                        try {
-                                          await onUpdateDriver(d.id, { status: 'approved' });
-                                        } catch (err) {
-                                          setActionErrorBanner(
-                                            err instanceof Error
-                                              ? err.message
-                                              : 'রাইডার অনুমোদন করা যায়নি।'
-                                          );
-                                        }
-                                      }}
-                                      className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                      disabled={driverActionBusyId === d.id || googleAuthBusy}
+                                      onClick={() => handleDriverStatusChange(d, 'approved')}
+                                      className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                                       title="অনুমোদন দিন · Approve"
                                     >
-                                      <UserCheck className="w-3 h-3" />
-                                      <span>Approve</span>
+                                      {driverActionBusyId === d.id ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <UserCheck className="w-3 h-3" />
+                                      )}
+                                      <span>
+                                        {driverActionBusyId === d.id ? 'অপেক্ষা...' : 'Approve'}
+                                      </span>
                                     </button>
                                   )}
                                   {d.status !== 'suspended' && (
                                     <button
                                       type="button"
-                                      onClick={async () => {
-                                        if (!ensureAdminSession()) return;
-                                        setActionErrorBanner('');
-                                        try {
-                                          await onUpdateDriver(d.id, { status: 'suspended', isOnline: false });
-                                        } catch (err) {
-                                          setActionErrorBanner(
-                                            err instanceof Error
-                                              ? err.message
-                                              : 'রাইডার স্থগিত করা যায়নি।'
-                                          );
-                                        }
-                                      }}
-                                      className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                      disabled={driverActionBusyId === d.id || googleAuthBusy}
+                                      onClick={() => handleDriverStatusChange(d, 'suspended')}
+                                      className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-amber-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                                       title="সাময়িক স্থগিত · Suspend"
                                     >
                                       <PauseCircle className="w-3 h-3" />
@@ -4005,20 +4191,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   {d.status !== 'blocked' && (
                                     <button
                                       type="button"
-                                      onClick={async () => {
-                                        if (!ensureAdminSession()) return;
-                                        setActionErrorBanner('');
-                                        try {
-                                          await onUpdateDriver(d.id, { status: 'blocked', isOnline: false });
-                                        } catch (err) {
-                                          setActionErrorBanner(
-                                            err instanceof Error
-                                              ? err.message
-                                              : 'রাইডার ব্লক করা যায়নি।'
-                                          );
-                                        }
-                                      }}
-                                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                      disabled={driverActionBusyId === d.id || googleAuthBusy}
+                                      onClick={() => handleDriverStatusChange(d, 'blocked')}
+                                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                                       title="ব্লক করুন · Block"
                                     >
                                       <Ban className="w-3 h-3" />
@@ -4047,7 +4222,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                         hospitalName: d.hospitalName || '',
                                         emergencyContactPhone: d.emergencyContactPhone || '',
                                         walletBalance: String(getDriverWalletBalance(d)),
-                                        status: d.status === 'pending' ? 'pending' : 'approved',
+                                        status: d.status,
                                       });
                                     }}
                                     className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
@@ -4590,50 +4765,73 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         />
                       </div>
 
+                      {connectionMode === 'firestore' && !isFirebaseAdminConnected && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            লাইভ ডাটাবেসে অনুমোদন সেভ করতে Google অ্যাডমিন (mollaifrim92@gmail.com) যাচাই প্রয়োজন — নিচের বাটনে ক্লিক করলে যাচাই পপ-আপ খুলবে।
+                          </span>
+                          <button
+                            type="button"
+                            disabled={googleAuthBusy}
+                            onClick={() => handleGoogleAdminDirectSignIn('banner')}
+                            className="px-2.5 py-1 rounded-md bg-amber-900 hover:bg-amber-950 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                          >
+                            {googleAuthBusy ? 'যাচাই চলছে...' : 'এখনই যাচাই করুন'}
+                          </button>
+                        </div>
+                      )}
+
+                      {detailActionError && (
+                        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                          <span>{detailActionError}</span>
+                        </div>
+                      )}
+
+                      {detailActionSuccess && (
+                        <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                          <span>{detailActionSuccess}</span>
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {selectedDriverDetail.status !== 'approved' && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                if (!ensureAdminSession()) return;
-                                setActionErrorBanner('');
-                                try {
-                                  await onUpdateDriver(selectedDriverDetail.id, {
-                                    status: 'approved',
-                                    adminNote: sanitizeText(detailAdminNote, 200),
-                                  });
-                                } catch (err) {
-                                  setActionErrorBanner(
-                                    err instanceof Error ? err.message : 'রাইডার অনুমোদন করা যায়নি।'
-                                  );
-                                }
-                              }}
-                              className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                              disabled={detailStatusBusy || googleAuthBusy}
+                              onClick={() =>
+                                handleDriverStatusChange(selectedDriverDetail, 'approved', {
+                                  adminNote: sanitizeText(detailAdminNote, 200),
+                                  fromDetailModal: true,
+                                })
+                              }
+                              className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                             >
-                              <UserCheck className="w-3.5 h-3.5" />
-                              <span>অনুমোদন দিন (Approve)</span>
+                              {detailStatusBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <UserCheck className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {detailStatusBusy
+                                  ? 'অনুমোদন হচ্ছে...'
+                                  : 'অনুমোদন দিন (Approve)'}
+                              </span>
                             </button>
                           )}
                           {selectedDriverDetail.status !== 'suspended' && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                if (!ensureAdminSession()) return;
-                                setActionErrorBanner('');
-                                try {
-                                  await onUpdateDriver(selectedDriverDetail.id, {
-                                    status: 'suspended',
-                                    isOnline: false,
-                                    adminNote: sanitizeText(detailAdminNote, 200),
-                                  });
-                                } catch (err) {
-                                  setActionErrorBanner(
-                                    err instanceof Error ? err.message : 'রাইডার স্থগিত করা যায়নি।'
-                                  );
-                                }
-                              }}
-                              className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                              disabled={detailStatusBusy || googleAuthBusy}
+                              onClick={() =>
+                                handleDriverStatusChange(selectedDriverDetail, 'suspended', {
+                                  adminNote: sanitizeText(detailAdminNote, 200),
+                                  fromDetailModal: true,
+                                })
+                              }
+                              className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                             >
                               <PauseCircle className="w-3.5 h-3.5" />
                               <span>স্থগিত করুন (Suspend)</span>
@@ -4642,22 +4840,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           {selectedDriverDetail.status !== 'blocked' && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                if (!ensureAdminSession()) return;
-                                setActionErrorBanner('');
-                                try {
-                                  await onUpdateDriver(selectedDriverDetail.id, {
-                                    status: 'blocked',
-                                    isOnline: false,
-                                    adminNote: sanitizeText(detailAdminNote, 200),
-                                  });
-                                } catch (err) {
-                                  setActionErrorBanner(
-                                    err instanceof Error ? err.message : 'রাইডার ব্লক করা যায়নি।'
-                                  );
-                                }
-                              }}
-                              className="h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                              disabled={detailStatusBusy || googleAuthBusy}
+                              onClick={() =>
+                                handleDriverStatusChange(selectedDriverDetail, 'blocked', {
+                                  adminNote: sanitizeText(detailAdminNote, 200),
+                                  fromDetailModal: true,
+                                })
+                              }
+                              className="h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                             >
                               <Ban className="w-3.5 h-3.5" />
                               <span>বাতিল / ব্লক (Reject/Block)</span>

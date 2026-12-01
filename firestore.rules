@@ -297,7 +297,14 @@ service cloud.firestore {
         && isValidDriver(incoming(), driverId)
         && (
           isAdmin() || (
-            incoming().status == 'pending' &&
+            (
+              incoming().status == 'pending' ||
+              (
+                incoming().status == 'approved' &&
+                exists(/databases/$(database)/documents/fares_zones/default) &&
+                get(/databases/$(database)/documents/fares_zones/default).data.requireRiderApproval == false
+              )
+            ) &&
             incoming().isOnline == false &&
             (!('walletBalance' in incoming()) || incoming().walletBalance == 0) &&
             (!('totalCommissionPaid' in incoming()) || incoming().totalCommissionPaid == 0) &&

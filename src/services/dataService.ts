@@ -969,7 +969,12 @@ export function useGotiRideStore() {
     const recoveryPinHash = cleanRecovery ? await hashPassword(cleanRecovery) : '';
     const securityQuestion = sanitizeStr(input.securityQuestion || '', 160);
 
-    const assignedStatus: Driver['status'] = isAdmin ? input.status || 'pending' : 'pending';
+    const autoApproveNewRiders = faresZonesRef.current.requireRiderApproval === false;
+    const assignedStatus: Driver['status'] = isAdmin
+      ? input.status || 'pending'
+      : autoApproveNewRiders
+        ? 'approved'
+        : 'pending';
     const assignedOnline =
       isAdmin && assignedStatus === 'approved' ? Boolean(input.isOnline ?? false) : false;
     const assignedWallet = isAdmin
@@ -1065,7 +1070,9 @@ export function useGotiRideStore() {
   ) {
     const prevDrivers = driversRef.current;
     const existing = prevDrivers.find((d) => d.id === id);
-    if (!existing) return;
+    if (!existing) {
+      throw new Error('রাইডার অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
+    }
 
     const isAdmin = isValidAdminSession(caller.adminToken);
     const isSelf = Boolean(caller.actorDriverId && caller.actorDriverId === id);
@@ -1098,15 +1105,18 @@ export function useGotiRideStore() {
       assertFirestoreAdminWriteReady();
     }
 
-    const nextName = patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name;
+    const nextName =
+      patch.name !== undefined
+        ? sanitizeStr(patch.name, 100)
+        : sanitizeStr(existing.name || 'রাইডার', 100);
     if (nextName.length < 2) {
       throw new Error('রাইডারের পূর্ণ নাম কমপক্ষে ২ অক্ষরের হতে হবে।');
     }
     const nextPhone =
       patch.phone !== undefined
         ? normalizePhoneInput(sanitizeStr(patch.phone, 32))
-        : existing.phone;
-    if (!nextPhone) {
+        : sanitizeStr(existing.phone || '', 32);
+    if (!nextPhone || nextPhone.length < 3) {
       throw new Error('সঠিক মোবাইল নম্বর দিন।');
     }
     if (
@@ -1138,10 +1148,14 @@ export function useGotiRideStore() {
 
     const minThreshold =
       faresZonesRef.current.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
-    const targetWallet =
+    const rawWallet =
       isAdmin && patch.walletBalance !== undefined
-        ? Math.max(-100000, Math.min(1000000, Math.round(Number(patch.walletBalance))))
+        ? Number(patch.walletBalance)
         : getDriverWalletBalance(existing);
+    const targetWallet = Math.max(
+      -100000,
+      Math.min(1000000, Math.round(Number.isFinite(rawWallet) ? rawWallet : 0))
+    );
     const nextStatus = isAdmin && patch.status !== undefined ? patch.status : existing.status;
 
     if (patch.isOnline === true && (nextStatus !== 'approved' || targetWallet < minThreshold)) {
@@ -1152,77 +1166,120 @@ export function useGotiRideStore() {
       );
     }
 
-    const now = Date.now();
+    const existingCreatedAt =
+      typeof existing.createdAt === 'number' &&
+      Number.isFinite(existing.createdAt) &&
+      existing.createdAt > 0
+        ? existing.createdAt
+        : Date.now();
+    const now = Math.max(Date.now(), existingCreatedAt);
+
     const nextPassword =
       patch.password !== undefined
         ? await hashPassword(sanitizeStr(patch.password, 64))
-        : existing.password;
+        : sanitizeStr(existing.password || '', 128) || (await hashPassword('123456'));
 
-    let nextRecoveryHash = existing.recoveryPinHash;
+    let nextRecoveryHash = existing.recoveryPinHash
+      ? sanitizeStr(existing.recoveryPinHash, 128)
+      : undefined;
     if (patch.recoveryAnswer !== undefined) {
       const clean = sanitizeStr(patch.recoveryAnswer, 64).toLowerCase();
-      nextRecoveryHash = clean ? await hashPassword(clean) : existing.recoveryPinHash;
+      nextRecoveryHash = clean ? await hashPassword(clean) : nextRecoveryHash;
     } else if (patch.recoveryPinHash !== undefined) {
-      nextRecoveryHash = patch.recoveryPinHash;
+      nextRecoveryHash = sanitizeStr(patch.recoveryPinHash, 128);
     }
 
     const nextSecurityQuestion =
       patch.securityQuestion !== undefined
         ? sanitizeStr(patch.securityQuestion, 160)
-        : existing.securityQuestion;
+        : existing.securityQuestion !== undefined
+          ? sanitizeStr(existing.securityQuestion, 160)
+          : undefined;
 
+    const nextVehicleNumber = sanitizeStr(
+      patch.vehicleNumber !== undefined ? patch.vehicleNumber : existing.vehicleNumber || '',
+      64
+    );
     const nextNidNumber =
-      patch.nidNumber !== undefined ? sanitizeStr(patch.nidNumber, 32) : existing.nidNumber;
+      patch.nidNumber !== undefined
+        ? sanitizeStr(patch.nidNumber, 32)
+        : existing.nidNumber !== undefined
+          ? sanitizeStr(existing.nidNumber, 32)
+          : undefined;
     const nextServiceArea =
-      patch.serviceArea !== undefined ? sanitizeStr(patch.serviceArea, 64) : existing.serviceArea;
+      patch.serviceArea !== undefined
+        ? sanitizeStr(patch.serviceArea, 64)
+        : existing.serviceArea !== undefined
+          ? sanitizeStr(existing.serviceArea, 64)
+          : undefined;
     const nextAdminNote =
       isAdmin && patch.adminNote !== undefined
         ? sanitizeStr(patch.adminNote, 200)
-        : existing.adminNote;
+        : existing.adminNote !== undefined
+          ? sanitizeStr(existing.adminNote, 200)
+          : undefined;
     const nextVehicleModel =
       patch.vehicleModel !== undefined
         ? sanitizeStr(patch.vehicleModel, 100)
-        : existing.vehicleModel;
+        : existing.vehicleModel !== undefined
+          ? sanitizeStr(existing.vehicleModel, 100)
+          : undefined;
     const nextLicenseNumber =
       patch.licenseNumber !== undefined
         ? sanitizeStr(patch.licenseNumber, 64)
-        : existing.licenseNumber;
+        : existing.licenseNumber !== undefined
+          ? sanitizeStr(existing.licenseNumber, 64)
+          : undefined;
     const nextSeatCapacity =
       patch.seatCapacity !== undefined
         ? sanitizeStr(patch.seatCapacity, 32)
-        : existing.seatCapacity;
+        : existing.seatCapacity !== undefined
+          ? sanitizeStr(existing.seatCapacity, 32)
+          : undefined;
     const nextAmbulanceCategory =
       patch.ambulanceCategory !== undefined
         ? sanitizeStr(patch.ambulanceCategory, 64)
-        : existing.ambulanceCategory;
+        : existing.ambulanceCategory !== undefined
+          ? sanitizeStr(existing.ambulanceCategory, 64)
+          : undefined;
     const nextHospitalName =
       patch.hospitalName !== undefined
         ? sanitizeStr(patch.hospitalName, 120)
-        : existing.hospitalName;
+        : existing.hospitalName !== undefined
+          ? sanitizeStr(existing.hospitalName, 120)
+          : undefined;
     const nextEmergencyContactPhone =
       patch.emergencyContactPhone !== undefined
         ? sanitizeStr(patch.emergencyContactPhone, 32)
-        : existing.emergencyContactPhone;
+        : existing.emergencyContactPhone !== undefined
+          ? sanitizeStr(existing.emergencyContactPhone, 32)
+          : undefined;
 
     const nextIsOnline =
       nextStatus !== 'approved' || targetWallet < minThreshold
         ? false
         : patch.isOnline !== undefined
-          ? patch.isOnline
-          : existing.isOnline;
+          ? Boolean(patch.isOnline)
+          : Boolean(existing.isOnline);
+
+    const rawCommissionPaid =
+      isAdmin && patch.totalCommissionPaid !== undefined
+        ? Number(patch.totalCommissionPaid)
+        : existing.totalCommissionPaid ?? 0;
+    const nextCommissionPaid = Math.max(
+      0,
+      Math.min(1000000, Math.round(Number.isFinite(rawCommissionPaid) ? rawCommissionPaid : 0))
+    );
 
     const updated: Driver = {
-      ...existing,
+      id: existing.id,
       name: nextName,
       phone: nextPhone,
       password: nextPassword,
       ...(nextSecurityQuestion !== undefined ? { securityQuestion: nextSecurityQuestion } : {}),
       ...(nextRecoveryHash !== undefined ? { recoveryPinHash: nextRecoveryHash } : {}),
       vehicleType: patch.vehicleType !== undefined ? patch.vehicleType : existing.vehicleType,
-      vehicleNumber:
-        patch.vehicleNumber !== undefined
-          ? sanitizeStr(patch.vehicleNumber, 64)
-          : existing.vehicleNumber,
+      vehicleNumber: nextVehicleNumber,
       ...(nextNidNumber !== undefined ? { nidNumber: nextNidNumber } : {}),
       ...(nextServiceArea !== undefined ? { serviceArea: nextServiceArea } : {}),
       ...(nextAdminNote !== undefined ? { adminNote: nextAdminNote } : {}),
@@ -1237,10 +1294,8 @@ export function useGotiRideStore() {
       status: nextStatus,
       isOnline: nextIsOnline,
       walletBalance: targetWallet,
-      totalCommissionPaid:
-        isAdmin && patch.totalCommissionPaid !== undefined
-          ? Math.max(0, Math.round(Number(patch.totalCommissionPaid)))
-          : existing.totalCommissionPaid ?? 0,
+      totalCommissionPaid: nextCommissionPaid,
+      createdAt: existingCreatedAt,
       updatedAt: now,
     };
 
@@ -1251,39 +1306,7 @@ export function useGotiRideStore() {
       try {
         if (isAdmin) {
           assertFirestoreAdminWriteReady();
-          await updateDoc(doc(db, 'drivers', id), {
-            name: updated.name,
-            phone: updated.phone,
-            password: updated.password,
-            ...(updated.securityQuestion !== undefined
-              ? { securityQuestion: updated.securityQuestion }
-              : {}),
-            ...(updated.recoveryPinHash !== undefined
-              ? { recoveryPinHash: updated.recoveryPinHash }
-              : {}),
-            vehicleType: updated.vehicleType,
-            vehicleNumber: updated.vehicleNumber,
-            ...(updated.nidNumber !== undefined ? { nidNumber: updated.nidNumber } : {}),
-            ...(updated.serviceArea !== undefined ? { serviceArea: updated.serviceArea } : {}),
-            ...(updated.adminNote !== undefined ? { adminNote: updated.adminNote } : {}),
-            ...(updated.vehicleModel !== undefined ? { vehicleModel: updated.vehicleModel } : {}),
-            ...(updated.licenseNumber !== undefined
-              ? { licenseNumber: updated.licenseNumber }
-              : {}),
-            ...(updated.seatCapacity !== undefined ? { seatCapacity: updated.seatCapacity } : {}),
-            ...(updated.ambulanceCategory !== undefined
-              ? { ambulanceCategory: updated.ambulanceCategory }
-              : {}),
-            ...(updated.hospitalName !== undefined ? { hospitalName: updated.hospitalName } : {}),
-            ...(updated.emergencyContactPhone !== undefined
-              ? { emergencyContactPhone: updated.emergencyContactPhone }
-              : {}),
-            status: updated.status,
-            isOnline: updated.isOnline,
-            walletBalance: updated.walletBalance,
-            totalCommissionPaid: updated.totalCommissionPaid,
-            updatedAt: now,
-          });
+          await setDoc(doc(db, 'drivers', id), updated);
         } else {
           const keys = Object.keys(patch);
           if (keys.length === 1 && patch.isOnline !== undefined) {

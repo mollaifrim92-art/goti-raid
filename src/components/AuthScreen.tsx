@@ -360,20 +360,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 emergencyContactPhone: cleanEmergencyPhone,
               }
             : {}),
-          status: 'pending',
+          status: requireRiderApproval ? 'pending' : 'approved',
           isOnline: false,
           securityQuestion,
           recoveryAnswer: cleanRecovery,
         });
 
-        setPendingApprovalInfo({
-          driverId: created.id,
-          name: created.name,
-          phone: created.phone,
-          vehicleType: created.vehicleType,
-          vehicleNumber: created.vehicleNumber,
-          serviceArea: created.serviceArea,
-        });
+        if (created.status === 'approved') {
+          onAuthenticated('driver', created.id);
+        } else {
+          setPendingApprovalInfo({
+            driverId: created.id,
+            name: created.name,
+            phone: created.phone,
+            vehicleType: created.vehicleType,
+            vehicleNumber: created.vehicleNumber,
+            serviceArea: created.serviceArea,
+          });
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'অ্যাকাউন্ট তৈরি করা যায়নি।');
