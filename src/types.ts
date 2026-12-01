@@ -17,7 +17,7 @@ export type RideStatus =
 
 export type UserStatus = 'active' | 'blocked';
 export type DriverStatus = 'approved' | 'suspended' | 'blocked' | 'pending';
-export type PortalRole = 'passenger' | 'driver' | 'admin';
+export type PortalRole = 'passenger' | 'driver';
 
 export interface User {
   id: string;

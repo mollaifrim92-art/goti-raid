@@ -1,10 +1,7 @@
 import { Suspense, lazy, useState } from 'react';
-import { Car, ShieldCheck, Smartphone, User } from 'lucide-react';
+import { Car, Smartphone, User } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
-const AdminPortal = lazy(() =>
-  import('./components/AdminPortal').then((m) => ({ default: m.AdminPortal }))
-);
 const DriverPortal = lazy(() =>
   import('./components/DriverPortal').then((m) => ({ default: m.DriverPortal }))
 );
@@ -21,7 +18,6 @@ function GotiRideApp() {
   const [showSplash, setShowSplash] = useState(true);
   const [loggedInPassengerId, setLoggedInPassengerId] = useState<string | null>(null);
   const [loggedInDriverId, setLoggedInDriverId] = useState<string | null>(null);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
   const store = useGotiRideStore();
 
   const activeRidesCount = store.rides.filter((r) =>
@@ -45,10 +41,7 @@ function GotiRideApp() {
         {/* Zone 1: Single-line Brand (click to replay splash screen) */}
         <button
           type="button"
-          onClick={() => {
-            if (portal === 'admin') setPortal('passenger');
-            setShowSplash(true);
-          }}
+          onClick={() => setShowSplash(true)}
           title="গতি রাইড স্প্ল্যাশ স্ক্রিন দেখুন"
           className="flex items-center gap-2 shrink-0 cursor-pointer group"
         >
@@ -92,19 +85,6 @@ function GotiRideApp() {
             <Car className="w-3.5 h-3.5" />
             <span>রাইডার</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setPortal('admin')}
-            className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-              portal === 'admin'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>অ্যাডমিন</span>
-          </button>
         </nav>
 
         {/* Zone 3: Install App & Live Sync Indicator */}
@@ -126,52 +106,8 @@ function GotiRideApp() {
         </div>
       </header>
 
-      {/* Main Responsive Stage */}
+      {/* Main Responsive Stage (Passenger & Rider Only) */}
       <main className="flex-1 flex flex-col">
-        {portal === 'admin' ? (
-          <div className="flex-1 w-full max-w-6xl mx-auto p-3 sm:p-6">
-            <Suspense
-              fallback={
-                <div className="p-8 text-center text-xs font-semibold text-slate-500">
-                  অ্যাডমিন প্যানেল লোড হচ্ছে...
-                </div>
-              }
-            >
-              <AdminPortal
-                users={store.users}
-                drivers={store.drivers}
-                faresZones={store.faresZones}
-                rides={store.rides}
-                walletTopUps={store.walletTopUps}
-                locations={store.locations}
-                commissionPayments={store.commissionPayments}
-                connectionMode={store.connectionMode}
-                connectionNote={store.connectionNote}
-                adminToken={adminToken}
-                onAdminAuthenticated={setAdminToken}
-                onCreateUser={store.createUser}
-                onUpdateUser={(id, patch) => store.updateUser(id, patch, { adminToken })}
-                onDeleteUser={(id) => store.deleteUser(id, adminToken)}
-                onCreateDriver={(input) => store.createDriver(input, { adminToken })}
-                onUpdateDriver={(id, patch) => store.updateDriver(id, patch, { adminToken })}
-                onDeleteDriver={(id) => store.deleteDriver(id, adminToken)}
-                onSaveFaresZones={(zones, fares, settingsPatch) =>
-                  store.saveFaresZones(zones, fares, settingsPatch, adminToken)
-                }
-                onReviewWalletTopUp={(topupId, decision, adminNote) =>
-                  store.reviewWalletTopUp(topupId, decision, adminNote, adminToken)
-                }
-                onCreateLocation={(input) => store.createLocation(input, adminToken)}
-                onUpdateLocation={(id, patch) => store.updateLocation(id, patch, adminToken)}
-                onDeleteLocation={(id) => store.deleteLocation(id, adminToken)}
-                onRecordCommissionPayment={(input) =>
-                  store.recordCommissionPayment(input, adminToken)
-                }
-                onResetDemoData={() => store.resetDemoData(adminToken)}
-              />
-            </Suspense>
-          </div>
-        ) : (
           <div className="relative flex-1 flex items-center justify-center md:p-6 lg:gap-10 overflow-hidden">
             {/* Subtle full-screen rural backdrop on desktop/tablet around the mobile frame */}
             <img
@@ -306,25 +242,19 @@ function GotiRideApp() {
               </div>
 
               <p className="text-xs text-slate-600 leading-relaxed">
-                উপরের ট্যাব থেকে <strong>যাত্রী (Passenger)</strong>,{' '}
-                <strong>রাইডার (Driver)</strong> এবং <strong>অ্যাডমিন (Admin)</strong> পোর্টালের মধ্যে মুহূর্তেই সুইচ করে রিয়েল-টাইম রাইড সিঙ্ক পরীক্ষা করুন।
+                উপরের ট্যাব থেকে <strong>যাত্রী (Passenger)</strong> এবং{' '}
+                <strong>রাইডার (Driver)</strong> পোর্টালের মধ্যে মুহূর্তেই সুইচ করে রিয়েল-টাইম রাইড সিঙ্ক ও বুকিং পরীক্ষা করুন।
               </p>
 
               <div className="border-t border-slate-100 pt-3 space-y-2.5 text-xs">
                 <div>
-                  <div className="font-bold text-slate-800">১. অ্যাডমিন লগইন (Admin)</div>
-                  <div className="font-mono-nums text-slate-500">
-                    ID: admin · হ্যাশড পাসওয়ার্ড দ্বারা সুরক্ষিত
-                  </div>
-                </div>
-                <div>
-                  <div className="font-bold text-slate-800">২. ডেমো যাত্রী (Passenger)</div>
+                  <div className="font-bold text-slate-800">১. ডেমো যাত্রী (Passenger)</div>
                   <div className="font-mono-nums text-slate-500">
                     Phone: 01711223344 (দ্রুত লগইন বাটন)
                   </div>
                 </div>
                 <div>
-                  <div className="font-bold text-slate-800">৩. ডেমো রাইডার (Drivers)</div>
+                  <div className="font-bold text-slate-800">২. ডেমো রাইডার (Drivers)</div>
                   <div className="text-slate-500 space-y-0.5 font-mono-nums text-[11px]">
                     <div>মটরবাইক: 01811223344</div>
                     <div>ইজিবাইক: 01822334455</div>
@@ -340,7 +270,6 @@ function GotiRideApp() {
               </div>
             </aside>
           </div>
-        )}
       </main>
       <OfflineIndicator />
     </div>

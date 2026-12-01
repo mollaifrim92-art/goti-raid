@@ -265,7 +265,7 @@ service cloud.firestore {
       allow get: if isValidId(docId) && docId == 'connection';
     }
 
-    // Admin registry
+    // Admin registry (Verified Admin App Accounts only)
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
     }
@@ -274,7 +274,9 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId);
       allow list: if resource.data.createdAt > 0;
-      allow create: if isValidId(userId) && isValidUser(incoming(), userId);
+      allow create: if isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && (isAdmin() || incoming().status == 'active');
       allow update: if isValidId(userId)
         && isValidUser(incoming(), userId)
         && incoming().id == existing().id
@@ -282,44 +284,58 @@ service cloud.firestore {
         && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly(['password', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'password', 'securityQuestion', 'recoveryPinHash', 'status', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'password', 'securityQuestion', 'recoveryPinHash', 'updatedAt'])
         );
-      allow delete: if isValidId(userId);
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     // Collection: drivers (Riders)
     match /drivers/{driverId} {
       allow get: if isValidId(driverId);
       allow list: if resource.data.createdAt > 0;
-      allow create: if isValidId(driverId) && isValidDriver(incoming(), driverId);
+      allow create: if isValidId(driverId)
+        && isValidDriver(incoming(), driverId)
+        && (
+          isAdmin() || (
+            incoming().status == 'pending' &&
+            incoming().isOnline == false &&
+            (!('walletBalance' in incoming()) || incoming().walletBalance == 0) &&
+            (!('totalCommissionPaid' in incoming()) || incoming().totalCommissionPaid == 0) &&
+            !('adminNote' in incoming())
+          )
+        );
       allow update: if isValidId(driverId)
         && isValidDriver(incoming(), driverId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'updatedAt']) ||
+          (existing().status == 'approved' && incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'updatedAt'])) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['password', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isOnline', 'adminNote', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'totalCommissionPaid', 'isOnline', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'updatedAt']) ||
+          (
+            existing().status == 'approved' &&
+            (!('walletBalance' in existing()) || incoming().walletBalance <= existing().walletBalance) &&
+            (!('totalCommissionPaid' in existing()) || incoming().totalCommissionPaid >= existing().totalCommissionPaid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'totalCommissionPaid', 'isOnline', 'updatedAt'])
+          ) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'phone', 'password', 'securityQuestion', 'recoveryPinHash',
-            'vehicleType', 'vehicleNumber', 'nidNumber', 'serviceArea', 'adminNote',
+            'vehicleType', 'vehicleNumber', 'nidNumber', 'serviceArea',
             'vehicleModel', 'licenseNumber',
             'seatCapacity', 'ambulanceCategory', 'hospitalName', 'emergencyContactPhone',
-            'status', 'isOnline', 'walletBalance', 'totalCommissionPaid', 'updatedAt'
+            'updatedAt'
           ])
         );
-      allow delete: if isValidId(driverId);
+      allow delete: if isValidId(driverId) && isAdmin();
     }
 
-    // Collection: fares_zones (Fares, Zones, Commission & Admin Payment Numbers)
+    // Collection: fares_zones (Admin-Only Write RBAC)
     match /fares_zones/{configId} {
       allow get: if isValidId(configId);
       allow list: if resource.data.updatedAt > 0;
-      allow create: if isValidId(configId) && isValidFaresZones(incoming(), configId);
+      allow create: if isValidId(configId) && isAdmin() && isValidFaresZones(incoming(), configId);
       allow update: if isValidId(configId)
+        && isAdmin()
         && isValidFaresZones(incoming(), configId)
         && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -353,29 +369,24 @@ service cloud.firestore {
           isAdmin() ||
           (
             !(existing().status in ['completed', 'cancelled']) && (
-              // Driver accepts a searching ride
               (existing().status == 'searching' && incoming().status == 'accepted'
                 && incoming().driverId is string && isValidId(incoming().driverId)
                 && incoming().driverName is string && incoming().driverName.size() >= 1
                 && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'driverPhone', 'driverVehicleNumber', 'status', 'updatedAt'])) ||
-              // Driver progresses active trip: accepted -> arrived -> on_trip -> completed (with commission deduction)
               (existing().status == 'accepted' && incoming().status == 'arrived'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
               (existing().status == 'arrived' && incoming().status == 'on_trip'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
               (existing().status == 'on_trip' && incoming().status == 'completed'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'commissionRate', 'commissionMode', 'commissionAmount', 'commissionDeducted', 'updatedAt'])) ||
-              // Passenger cancels before trip starts
               (existing().status in ['searching', 'accepted', 'arrived'] && incoming().status == 'cancelled'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
             )
           ) ||
           (
             existing().status == 'completed' && incoming().status == 'completed' && (
-              // One-time post-trip rating by passenger
               (!('ratingByPassenger' in existing())
                 && incoming().diff(existing()).affectedKeys().hasOnly(['ratingByPassenger', 'ratingNoteByPassenger', 'updatedAt'])) ||
-              // One-time post-trip rating by driver
               (!('ratingByDriver' in existing())
                 && incoming().diff(existing()).affectedKeys().hasOnly(['ratingByDriver', 'ratingNoteByDriver', 'updatedAt']))
             )
@@ -397,7 +408,7 @@ service cloud.firestore {
       }
     }
 
-    // Collection: wallet_topups (Rider Wallet Recharge Requests)
+    // Collection: wallet_topups (Rider submits pending; ONLY Admin approves/rejects/deletes)
     match /wallet_topups/{topupId} {
       allow get: if isValidId(topupId);
       allow list: if resource.data.createdAt > 0;
@@ -406,6 +417,7 @@ service cloud.firestore {
         && incoming().status == 'pending'
         && exists(/databases/$(database)/documents/drivers/$(incoming().driverId));
       allow update: if isValidId(topupId)
+        && isAdmin()
         && isValidWalletTopUp(incoming(), topupId)
         && incoming().id == existing().id
         && incoming().driverId == existing().driverId
@@ -417,23 +429,25 @@ service cloud.firestore {
       allow delete: if isValidId(topupId) && isAdmin();
     }
 
-    // Collection: locations (Admin-Managed Custom Places / Stands)
+    // Collection: locations (Admin-Only Write RBAC)
     match /locations/{locationId} {
       allow get: if isValidId(locationId);
       allow list: if resource.data.createdAt > 0;
-      allow create: if isValidId(locationId) && isValidCustomLocation(incoming(), locationId);
+      allow create: if isValidId(locationId) && isAdmin() && isValidCustomLocation(incoming(), locationId);
       allow update: if isValidId(locationId)
+        && isAdmin()
         && isValidCustomLocation(incoming(), locationId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt;
-      allow delete: if isValidId(locationId);
+      allow delete: if isValidId(locationId) && isAdmin();
     }
 
-    // Collection: commission_payments (Admin-Recorded Rider Commission Payments)
+    // Collection: commission_payments (Admin-Only Write RBAC)
     match /commission_payments/{paymentId} {
       allow get: if isValidId(paymentId);
       allow list: if resource.data.createdAt > 0;
       allow create: if isValidId(paymentId)
+        && isAdmin()
         && isValidCommissionPayment(incoming(), paymentId)
         && exists(/databases/$(database)/documents/drivers/$(incoming().driverId));
       allow update: if false;
