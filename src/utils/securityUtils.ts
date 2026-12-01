@@ -1,3 +1,5 @@
+import { hashPassword, verifyPassword } from './authUtils';
+
 /**
  * Strips HTML tags, dangerous URI protocols, inline event handlers, and control characters
  * to protect against XSS and script injection across all inputs.
@@ -85,7 +87,7 @@ function writeLock(storageKey: string, rec: LockRecord) {
 }
 
 export function checkAuthLockout(
-  scope: 'passenger_login' | 'driver_login' | 'forgot_password',
+  scope: 'passenger_login' | 'driver_login' | 'forgot_password' | 'admin_login',
   identifier: string
 ): { locked: boolean; remainingSeconds: number; failures: number } {
   const keys = [getLockKey(scope, identifier), getLockKey(scope, '__global__')];
@@ -150,7 +152,7 @@ function incrementLockKey(
 }
 
 export function recordAuthFailure(
-  scope: 'passenger_login' | 'driver_login' | 'forgot_password',
+  scope: 'passenger_login' | 'driver_login' | 'forgot_password' | 'admin_login',
   identifier: string
 ): { locked: boolean; remainingSeconds: number; attemptsLeft: number } {
   const now = Date.now();
@@ -173,7 +175,7 @@ export function recordAuthFailure(
 }
 
 export function clearAuthFailures(
-  scope: 'passenger_login' | 'driver_login' | 'forgot_password',
+  scope: 'passenger_login' | 'driver_login' | 'forgot_password' | 'admin_login',
   identifier: string
 ) {
   const keys = [getLockKey(scope, identifier), getLockKey(scope, '__global__')];
@@ -209,4 +211,223 @@ export function checkActionCooldown(
 
 export function markActionCooldown(actionKey: string) {
   actionTimestamps.set(actionKey, Date.now());
+}
+
+// --- Hashed Admin Credentials & In-Memory Session Guard ---
+
+const ADMIN_CREDENTIAL_HASH_KEY = 'goti_ride_admin_cred_hash_v1';
+const ADMIN_RECOVERY_HASH_KEY = 'goti_ride_admin_recovery_hash_v1';
+const WEAK_ADMIN_PASSWORDS = new Set([
+  '1234',
+  '12345',
+  '123456',
+  '12345678',
+  '0000',
+  '000000',
+  'admin',
+  'admin123',
+  'password',
+  'qwerty',
+]);
+
+let activeAdminSessionToken: string | null = null;
+
+export function getExpectedAdminUsername(): string {
+  const envUser = import.meta.env?.VITE_ADMIN_USERNAME;
+  return (typeof envUser === 'string' && envUser.trim()) || 'admin';
+}
+
+export function isEnvAdminPasswordActive(): boolean {
+  const envHash = import.meta.env?.VITE_ADMIN_PASSWORD_HASH;
+  return typeof envHash === 'string' && envHash.trim().startsWith('s2$');
+}
+
+function getEffectiveAdminPasswordHash(): string | null {
+  try {
+    const customHash = localStorage.getItem(ADMIN_CREDENTIAL_HASH_KEY);
+    if (customHash && customHash.startsWith('s2$')) {
+      return customHash;
+    }
+  } catch {
+    // ignore
+  }
+  const envHash = import.meta.env?.VITE_ADMIN_PASSWORD_HASH;
+  if (typeof envHash === 'string' && envHash.trim().startsWith('s2$')) {
+    return envHash.trim();
+  }
+  return null;
+}
+
+function getEffectiveAdminRecoveryHash(): string | null {
+  try {
+    const customHash = localStorage.getItem(ADMIN_RECOVERY_HASH_KEY);
+    if (customHash && customHash.startsWith('s2$')) {
+      return customHash;
+    }
+  } catch {
+    // ignore
+  }
+  const envHash = import.meta.env?.VITE_ADMIN_RECOVERY_HASH;
+  if (typeof envHash === 'string' && envHash.trim().startsWith('s2$')) {
+    return envHash.trim();
+  }
+  return null;
+}
+
+export function isAdminPasswordConfigured(): boolean {
+  return getEffectiveAdminPasswordHash() !== null;
+}
+
+export function hasAdminRecoveryPin(): boolean {
+  return getEffectiveAdminRecoveryHash() !== null;
+}
+
+function validateStrongAdminPassword(rawPassword: string): string {
+  const clean = sanitizeText(rawPassword, 64);
+  if (clean.length < 6) {
+    throw new Error('অ্যাডমিন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+  }
+  if (WEAK_ADMIN_PASSWORDS.has(clean.toLowerCase())) {
+    throw new Error('সহজ বা সাধারণ পাসওয়ার্ড ব্যবহার করবেন না। আরও শক্তিশালী পাসওয়ার্ড দিন।');
+  }
+  return clean;
+}
+
+function validateRecoveryPin(rawPin: string): string {
+  const clean = sanitizeText(rawPin, 64).trim();
+  if (clean.length < 4) {
+    throw new Error('রিকভারি পিন কমপক্ষে ৪ অক্ষরের হতে হবে।');
+  }
+  return clean.toLowerCase();
+}
+
+export async function claimInitialAdminPassword(
+  inputUsername: string,
+  newPassword: string,
+  recoveryPin?: string
+): Promise<string> {
+  if (isAdminPasswordConfigured()) {
+    throw new Error('অ্যাডমিন পাসওয়ার্ড ইতোমধ্যে সেট করা আছে। লগইন করুন।');
+  }
+  const expectedUser = getExpectedAdminUsername();
+  if (sanitizeText(inputUsername, 64) !== expectedUser) {
+    throw new Error(`সঠিক অ্যাডমিন আইডি ("${expectedUser}") লিখুন।`);
+  }
+  const clean = validateStrongAdminPassword(newPassword);
+  const hashed = await hashPassword(clean);
+  let hashedRecovery: string | null = null;
+  if (recoveryPin !== undefined && recoveryPin.trim().length > 0) {
+    const cleanPin = validateRecoveryPin(recoveryPin);
+    hashedRecovery = await hashPassword(cleanPin);
+  }
+  try {
+    localStorage.setItem(ADMIN_CREDENTIAL_HASH_KEY, hashed);
+    if (hashedRecovery) {
+      localStorage.setItem(ADMIN_RECOVERY_HASH_KEY, hashedRecovery);
+    }
+  } catch {
+    throw new Error('অ্যাডমিন পাসওয়ার্ড সংরক্ষণ করা যায়নি।');
+  }
+  return issueAdminSessionToken();
+}
+
+export async function verifyAdminCredentials(
+  inputUsername: string,
+  inputPassword: string
+): Promise<boolean> {
+  const expectedUser = getExpectedAdminUsername();
+  if (sanitizeText(inputUsername, 64) !== expectedUser) {
+    return false;
+  }
+  const storedHash = getEffectiveAdminPasswordHash();
+  if (!storedHash) {
+    return false;
+  }
+  return verifyPassword(inputPassword, storedHash);
+}
+
+export async function updateAdminPasswordHash(newPassword: string): Promise<void> {
+  const clean = validateStrongAdminPassword(newPassword);
+  const hashed = await hashPassword(clean);
+  try {
+    localStorage.setItem(ADMIN_CREDENTIAL_HASH_KEY, hashed);
+  } catch {
+    throw new Error('অ্যাডমিন পাসওয়ার্ড সংরক্ষণ করা যায়নি।');
+  }
+}
+
+export async function updateAdminRecoveryPin(recoveryPin: string): Promise<void> {
+  const cleanPin = validateRecoveryPin(recoveryPin);
+  const hashed = await hashPassword(cleanPin);
+  try {
+    localStorage.setItem(ADMIN_RECOVERY_HASH_KEY, hashed);
+  } catch {
+    throw new Error('অ্যাডমিন রিকভারি পিন সংরক্ষণ করা যায়নি।');
+  }
+}
+
+export async function verifyAdminRecoveryPin(
+  inputUsername: string,
+  recoveryPin: string
+): Promise<boolean> {
+  const expectedUser = getExpectedAdminUsername();
+  if (sanitizeText(inputUsername, 64) !== expectedUser) {
+    return false;
+  }
+  const storedRecoveryHash = getEffectiveAdminRecoveryHash();
+  if (!storedRecoveryHash) {
+    return false;
+  }
+  const cleanPin = sanitizeText(recoveryPin, 64).trim().toLowerCase();
+  if (!cleanPin) return false;
+  return verifyPassword(cleanPin, storedRecoveryHash);
+}
+
+export async function resetAdminPasswordWithRecovery(
+  inputUsername: string,
+  recoveryPin: string,
+  newPassword: string
+): Promise<string> {
+  const expectedUser = getExpectedAdminUsername();
+  if (sanitizeText(inputUsername, 64) !== expectedUser) {
+    throw new Error('সঠিক অ্যাডমিন ইউজারনেম দিন।');
+  }
+  const pinValid = await verifyAdminRecoveryPin(inputUsername, recoveryPin);
+  if (!pinValid) {
+    throw new Error('রিকভারি পিন সঠিক নয়।');
+  }
+  await updateAdminPasswordHash(newPassword);
+  return issueAdminSessionToken();
+}
+
+export async function resetAdminPasswordWithOwnerAuth(
+  newPassword: string,
+  newRecoveryPin?: string
+): Promise<string> {
+  await updateAdminPasswordHash(newPassword);
+  if (newRecoveryPin && newRecoveryPin.trim().length > 0) {
+    await updateAdminRecoveryPin(newRecoveryPin);
+  }
+  return issueAdminSessionToken();
+}
+
+export function issueAdminSessionToken(): string {
+  if (typeof globalThis === 'undefined' || !globalThis.crypto?.getRandomValues) {
+    throw new Error('নিরাপদ সেশন টোকেন তৈরির জন্য Web Crypto API প্রয়োজন।');
+  }
+  const bytes = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(bytes);
+  const token = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  activeAdminSessionToken = token;
+  return token;
+}
+
+export function isValidAdminSession(token: string | null | undefined): boolean {
+  return Boolean(token && activeAdminSessionToken && token === activeAdminSessionToken);
+}
+
+export function revokeAdminSession() {
+  activeAdminSessionToken = null;
 }

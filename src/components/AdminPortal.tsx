@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Archive,
@@ -39,7 +39,13 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  User as FirebaseAuthUser,
+} from 'firebase/auth';
 import {
   AMBULANCE_CATEGORIES,
   calculateCommissionAmount,
@@ -127,6 +133,7 @@ interface AdminPortalProps {
   connectionNote: string;
   adminToken: string | null;
   onAdminAuthenticated: (token: string | null) => void;
+  onSyncSeedToFirestore?: () => Promise<void>;
   onCreateUser: (input: {
     name: string;
     phone: string;
@@ -250,6 +257,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   connectionNote,
   adminToken,
   onAdminAuthenticated,
+  onSyncSeedToFirestore,
   onCreateUser,
   onUpdateUser,
   onDeleteUser,
@@ -265,6 +273,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onResetDemoData,
 }) => {
   const isAdminAuth = isValidAdminSession(adminToken);
+  const [firebaseAuthUser, setFirebaseAuthUser] = useState<FirebaseAuthUser | null>(
+    () => auth?.currentUser ?? null
+  );
+  const isFirebaseAdminConnected = Boolean(
+    firebaseAuthUser?.emailVerified &&
+      (firebaseAuthUser.email || '').toLowerCase() === 'mollaifrim92@gmail.com'
+  );
+  const seedSyncedRef = useRef(false);
+
+  useEffect(() => {
+    if (!auth) return;
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseAuthUser(user);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (
+      isFirebaseAdminConnected &&
+      connectionMode === 'firestore' &&
+      onSyncSeedToFirestore &&
+      !seedSyncedRef.current
+    ) {
+      seedSyncedRef.current = true;
+      onSyncSeedToFirestore().catch(() => {
+        seedSyncedRef.current = false;
+      });
+    }
+  }, [isFirebaseAdminConnected, connectionMode, onSyncSeedToFirestore]);
+
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -905,6 +944,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       const result = await signInWithPopup(auth, provider);
       const email = (result.user?.email || '').toLowerCase();
       if (!result.user?.emailVerified || email !== 'mollaifrim92@gmail.com') {
+        await signOut(auth).catch(() => {});
         setForgotError(
           `দুঃখিত, শুধুমাত্র অনুমোদিত অ্যাডমিন Google অ্যাকাউন্ট (mollaifrim92@gmail.com) দিয়ে রিসেট করা যাবে। বর্তমান অ্যাকাউন্ট: ${email || 'অজানা'}`
         );
@@ -916,6 +956,49 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setForgotError(
         err instanceof Error ? `Google যাচাই ব্যর্থ: ${err.message}` : 'Google যাচাই করা যায়নি।'
       );
+    } finally {
+      setGoogleAuthBusy(false);
+    }
+  }
+
+  async function handleGoogleAdminDirectSignIn(mode: 'login' | 'setup' | 'banner' = 'login') {
+    setLoginError('');
+    setSetupError('');
+    setActionErrorBanner('');
+    if (!auth) {
+      const msg = 'Firebase Authentication অনুপলব্ধ। অনুগ্রহ করে অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।';
+      if (mode === 'setup') setSetupError(msg);
+      else if (mode === 'banner') setActionErrorBanner(msg);
+      else setLoginError(msg);
+      return;
+    }
+    setGoogleAuthBusy(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, provider);
+      const email = (result.user?.email || '').toLowerCase();
+      if (!result.user?.emailVerified || email !== 'mollaifrim92@gmail.com') {
+        await signOut(auth).catch(() => {});
+        const msg = `অননুমোদিত অ্যাকাউন্ট (${email || 'অজানা'})। শুধুমাত্র mollaifrim92@gmail.com দিয়ে অ্যাডমিন অ্যাক্সেস অনুমোদিত।`;
+        if (mode === 'setup') setSetupError(msg);
+        else if (mode === 'banner') setActionErrorBanner(msg);
+        else setLoginError(msg);
+        return;
+      }
+      if (!isAdminAuth) {
+        const token = issueAdminSessionToken();
+        onAdminAuthenticated(token);
+      }
+      if (mode === 'banner') {
+        showExportToast('Google অ্যাডমিন (RBAC) সফলভাবে যাচাই হয়েছে!');
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? `Google সাইন-ইন ব্যর্থ: ${err.message}` : 'Google সাইন-ইন করা যায়নি।';
+      if (mode === 'setup') setSetupError(msg);
+      else if (mode === 'banner') setActionErrorBanner(msg);
+      else setLoginError(msg);
     } finally {
       setGoogleAuthBusy(false);
     }
@@ -2059,8 +2142,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </button>
           </form>
 
-          <div className="mt-4 pt-4 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
-            নিরাপত্তার জন্য এই পাসওয়ার্ড ও রিকভারি পিন সল্টেড SHA-256 হ্যাশ হিসেবে সংরক্ষিত হবে। Netlify প্রোডাকশনে <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> এনভায়রনমেন্ট ভেরিয়েবল সেট করাও সমর্থিত।
+          <div className="mt-4 pt-4 border-t border-slate-100 space-y-2.5">
+            <button
+              type="button"
+              disabled={googleAuthBusy}
+              onClick={() => handleGoogleAdminDirectSignIn('setup')}
+              className="w-full h-10 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>
+                {googleAuthBusy
+                  ? 'Google যাচাই চলছে...'
+                  : 'Google অ্যাডমিন দিয়ে সরাসরি প্রবেশ (mollaifrim92@gmail.com)'}
+              </span>
+            </button>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              নিরাপত্তার জন্য এই পাসওয়ার্ড ও রিকভারি পিন সল্টেড SHA-256 হ্যাশ হিসেবে সংরক্ষিত হবে। প্রোডাকশনে <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> এনভায়রনমেন্ট ভেরিয়েবল সেট করাও সমর্থিত।
+            </p>
           </div>
         </div>
       );
@@ -2379,6 +2477,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {adminBusy ? 'যাচাই করা হচ্ছে...' : 'লগইন করুন · Sign In'}
           </button>
 
+          <button
+            type="button"
+            disabled={googleAuthBusy}
+            onClick={() => handleGoogleAdminDirectSignIn('login')}
+            className="w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <span>
+              {googleAuthBusy
+                ? 'Google যাচাই চলছে...'
+                : 'Google অ্যাডমিন অ্যাকাউন্ট দিয়ে প্রবেশ (mollaifrim92@gmail.com)'}
+            </span>
+          </button>
+
           <div className="flex items-center justify-center pt-1">
             <button
               type="button"
@@ -2398,7 +2510,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </form>
 
         <div className="mt-4 pt-4 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
-          সুরক্ষিত অ্যাডমিন প্যানেল: ৫ বার ভুল পাসওয়ার্ড দিলে ব্রুট-ফোর্স সুরক্ষায় লগইন ৩ মিনিটের জন্য লক হবে।
+          সুরক্ষিত অ্যাডমিন প্যানেল: ৫ বার ভুল পাসওয়ার্ড দিলে ব্রুট-ফোর্স সুরক্ষায় লগইন ৩ মিনিটের জন্য লক হবে। লাইভ ডাটাবেস পরিবর্তন করতে অনুমোদিত Google অ্যাডমিন যাচাই প্রয়োজন।
         </div>
       </div>
     );
@@ -2437,6 +2549,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </span>
             <span className="text-slate-300">·</span>
             <span className="text-slate-500 font-mono-nums">{connectionNote}</span>
+            {connectionMode === 'firestore' && isFirebaseAdminConnected && (
+              <>
+                <span className="text-slate-300">·</span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
+                  <ShieldCheck className="w-3 h-3" />
+                  RBAC Verified
+                </span>
+              </>
+            )}
           </div>
           </div>
         </div>
@@ -2501,6 +2622,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             onClick={() => {
               revokeAdminSession();
               onAdminAuthenticated(null);
+              if (auth) {
+                signOut(auth).catch(() => {});
+              }
             }}
             className="h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
@@ -2509,6 +2633,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Firebase RBAC Admin Verification Banner */}
+      {connectionMode === 'firestore' && !isFirebaseAdminConnected && (
+        <div className="px-5 py-3 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-900">
+            <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                লাইভ ডাটাবেস পরিবর্তন (RBAC) সক্রিয় করতে Google অ্যাডমিন যাচাই করুন
+              </div>
+              <div className="text-[11px] text-amber-800 mt-0.5">
+                রাইডার অনুমোদন, ভাড়া পরিবর্তন, লোকেশন যোগ/সম্পাদনা ও কমিশন সেভ করার জন্য{' '}
+                <span className="font-mono-nums font-semibold">mollaifrim92@gmail.com</span> দিয়ে Firebase যাচাই প্রয়োজন।
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={googleAuthBusy}
+            onClick={() => handleGoogleAdminDirectSignIn('banner')}
+            className="h-9 px-3.5 rounded-xl bg-amber-900 hover:bg-amber-950 disabled:bg-amber-400 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{googleAuthBusy ? 'যাচাই চলছে...' : 'Google অ্যাডমিন যাচাই করুন'}</span>
+          </button>
+        </div>
+      )}
 
       {/* ZIP Generation Progress Bar */}
       {zipProgress && (

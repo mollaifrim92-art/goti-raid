@@ -4,7 +4,6 @@ import { firebaseConfig } from '../firebase';
 import { Driver, FaresZonesConfig, Ride, User } from '../types';
 import { isHashedPassword } from './authUtils';
 
-// Bundle project source & configuration files cleanly using Vite raw glob loaders
 const SOURCE_FILE_LOADERS = import.meta.glob(
   [
     '/index.html',
@@ -12,10 +11,9 @@ const SOURCE_FILE_LOADERS = import.meta.glob(
     '/tsconfig.json',
     '/vite.config.ts',
     '/netlify.toml',
+    '/vercel.json',
     '/public/_redirects',
     '/metadata.json',
-    '/firebase-blueprint.json',
-    '/firestore.rules',
     '/src/**/*.ts',
     '/src/**/*.tsx',
     '/src/**/*.css',
@@ -67,12 +65,11 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
   const { users, drivers, rides, faresZones, onProgress } = input;
   const zip = new JSZip();
   const dateStamp = new Date().toISOString().slice(0, 10);
-  const filename = `goti-ride-all-files-${dateStamp}.zip`;
+  const filename = `goti-ride-admin-archive-${dateStamp}.zip`;
 
   let fileCount = 0;
   onProgress?.(10, 'অ্যাপ্লিকেশন সোর্স ফাইল সংগ্রহ করা হচ্ছে...');
 
-  // 1. Project Source Files
   const sourceEntries = Object.entries(SOURCE_FILE_LOADERS);
   for (let i = 0; i < sourceEntries.length; i++) {
     const [rawPath, loader] = sourceEntries[i];
@@ -82,7 +79,7 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
       zip.file(`source/${zipPath}`, content);
       fileCount++;
     } catch {
-      // Skip any unreadable loader cleanly
+      // Skip unreadable loader cleanly
     }
     if (sourceEntries.length > 0) {
       const pct = 10 + Math.round(((i + 1) / sourceEntries.length) * 35);
@@ -90,7 +87,6 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
     }
   }
 
-  // 2. Public PWA Assets & Manifest
   onProgress?.(50, 'PWA ও আইকন অ্যাসেট সংগ্রহ করা হচ্ছে...');
   const publicAssets = [
     '/manifest.json',
@@ -101,7 +97,6 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
     '/pwa-512x512.png',
     '/pwa-maskable-512x512.png',
     '/apple-touch-icon.png',
-    '/assets/aistudio/1_35591f52.png',
   ];
 
   for (const assetUrl of publicAssets) {
@@ -113,11 +108,10 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
         fileCount++;
       }
     } catch {
-      // Skip if asset is unavailable in current preview mode
+      // Skip unavailable asset
     }
   }
 
-  // 3. Live Database Snapshots (JSON + CSV, credentials redacted)
   onProgress?.(65, 'ডাটাবেস স্ন্যাপশট ও রিপোর্ট তৈরি হচ্ছে...');
   const safeUsers = users.map(({ recoveryPinHash: _rp, ...rest }) => ({
     ...rest,
@@ -139,7 +133,7 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
     JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
-        appName: 'GOTI RIDE (গতি রাইড)',
+        appName: 'GOTI RIDE Admin Console (গতি রাইড)',
         summary: {
           totalPassengers: users.length,
           totalDrivers: drivers.length,
@@ -279,14 +273,13 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
   );
   fileCount += 3;
 
-  // 4. Publish Config & AssetLinks Template
   zip.file(
     `publish/publish-config-${dateStamp}.json`,
     JSON.stringify(
       {
         appInfo: {
-          name: 'GOTI RIDE',
-          banglaName: 'গতি রাইড',
+          name: 'GOTI RIDE Admin',
+          banglaName: 'গতি রাইড · অ্যাডমিন কন্ট্রোল প্যানেল',
           version: '1.0.0',
           themeColor: '#0b5e43',
           liveUrl: typeof window !== 'undefined' ? window.location.origin : '',
@@ -310,43 +303,7 @@ export async function generateAndDownloadAllFilesZip(input: BundleZipInput): Pro
       2
     )
   );
-  zip.file(
-    'publish/assetlinks.json',
-    JSON.stringify(
-      [
-        {
-          relation: ['delegate_permission/common.handle_all_urls'],
-          target: {
-            namespace: 'android_app',
-            package_name: 'com.gotiride.app',
-            sha256_cert_fingerprints: ['REPLACE_WITH_YOUR_PLAY_STORE_SHA256_FINGERPRINT'],
-          },
-        },
-      ],
-      null,
-      2
-    )
-  );
-  zip.file(
-    'README.txt',
-    [
-      'গতি রাইড (Goti Ride) — সম্পূর্ণ প্রজেক্ট ও ডেটা আর্কাইভ',
-      `Exported At: ${new Date().toISOString()}`,
-      `Total Files Bundled: ${fileCount + 1}`,
-      '',
-      'Folders:',
-      '- source/: React + TypeScript + Tailwind + Firebase + Netlify config (netlify.toml & public/_redirects)',
-      '- public-assets/: PWA manifest, _redirects, icons, and banner media',
-      '- data-snapshots/: Live JSON and UTF-8 CSV exports (credentials redacted)',
-      '- publish/: Deployment configuration and Android TWA assetlinks template',
-      '',
-      'To deploy on Netlify (fixes 404 Page Not Found):',
-      '  1. Extract source/ and push to Git or run "npm install && npm run build" inside source/',
-      '  2. Publish directory: dist (dist/ contains top-level index.html and _redirects with /* /index.html 200)',
-      '  3. Or drag-and-drop the built dist/ folder directly into Netlify Drop.',
-    ].join('\n')
-  );
-  fileCount += 3;
+  fileCount += 1;
 
   onProgress?.(75, 'ZIP আর্কাইভ কম্প্রেস করা হচ্ছে...');
   const blob = await zip.generateAsync(

@@ -1,6 +1,9 @@
 import {
   collection,
+  deleteDoc,
   doc,
+  getDoc,
+  getDocs,
   onSnapshot,
   query,
   setDoc,
@@ -30,12 +33,16 @@ import {
   DEFAULT_REQUIRE_RIDER_APPROVAL,
   DEFAULT_RIDES,
   DEFAULT_USERS,
+  DEFAULT_ZONES,
   FarePricingOptions,
+  findMissingSeedLocations,
   getDriverWalletBalance,
   haversineDistanceKm,
+  INITIAL_RIDER_WALLET_BALANCE,
   mergeMissingSeedLocations,
 } from '../data/seedData';
 import {
+  auth,
   db,
   firebaseConfig,
   handleFirestoreError,
@@ -49,12 +56,15 @@ import {
   CustomLocation,
   Driver,
   FaresZonesConfig,
+  PaymentMethod,
   Ride,
   RideMessage,
   RideStatus,
   User,
+  VehicleFare,
   WalletTopUpMethod,
   WalletTopUpRequest,
+  Zone,
 } from '../types';
 import {
   hashPassword,
@@ -65,10 +75,30 @@ import {
 } from '../utils/authUtils';
 import {
   checkActionCooldown,
+  isValidAdminSession,
   markActionCooldown,
   sanitizeId,
   sanitizeText,
 } from '../utils/securityUtils';
+
+const AUTHORIZED_ADMIN_EMAIL = 'mollaifrim92@gmail.com';
+
+export function isVerifiedFirebaseAdmin(): boolean {
+  const user = auth?.currentUser;
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      (user.email || '').toLowerCase() === AUTHORIZED_ADMIN_EMAIL
+  );
+}
+
+function needsNarail39Upgrade(zones?: Zone[]): boolean {
+  if (!zones || zones.length < 39) return true;
+  return (
+    !zones.some((z) => z.id === 'narail_bichhali') ||
+    !zones.some((z) => z.id === 'narail_baranal_iliachhabad')
+  );
+}
 
 const LS_KEYS = {
   USERS: 'goti_ride_users_v1',
@@ -211,6 +241,132 @@ async function migrateLegacyDriverHashes(list: Driver[]): Promise<{ next: Driver
     })
   );
   return { next, changed };
+}
+
+export async function seedFirestoreIfAdminVerified() {
+  if (!db || !isVerifiedFirebaseAdmin()) return;
+  try {
+    const [usersSnap, driversSnap, fzSnap, ridesSnap, locationsSnap, commPaySnap] = await Promise.all([
+      getDocs(query(collection(db, 'users'), where('createdAt', '>', 0))),
+      getDocs(query(collection(db, 'drivers'), where('createdAt', '>', 0))),
+      getDoc(doc(db, 'fares_zones', 'default')),
+      getDocs(query(collection(db, 'rides'), where('createdAt', '>', 0))),
+      getDocs(query(collection(db, 'locations'), where('createdAt', '>', 0))),
+      getDocs(query(collection(db, 'commission_payments'), where('createdAt', '>', 0))),
+    ]);
+
+    const primaryWrites: Promise<void>[] = [];
+
+    if (usersSnap.empty) {
+      for (const u of DEFAULT_USERS) {
+        primaryWrites.push(setDoc(doc(db, 'users', u.id), u));
+      }
+    }
+    if (driversSnap.empty) {
+      for (const d of DEFAULT_DRIVERS) {
+        primaryWrites.push(setDoc(doc(db, 'drivers', d.id), d));
+      }
+    }
+    if (!fzSnap.exists()) {
+      primaryWrites.push(
+        setDoc(doc(db, 'fares_zones', DEFAULT_FARES_ZONES.id), {
+          ...DEFAULT_FARES_ZONES,
+          updatedAt: Date.now(),
+        })
+      );
+    } else {
+      const existingFz = fzSnap.data() as FaresZonesConfig;
+      if (needsNarail39Upgrade(existingFz.zones)) {
+        primaryWrites.push(
+          setDoc(doc(db, 'fares_zones', 'default'), {
+            ...normalizeFaresZones(existingFz),
+            id: 'default',
+            zones: DEFAULT_ZONES,
+            fares: existingFz.fares?.length === 5 ? existingFz.fares : DEFAULT_FARES_ZONES.fares,
+            updatedAt: Date.now(),
+          })
+        );
+      }
+    }
+
+    const existingRemoteLocations = locationsSnap.docs.map((d) => d.data() as CustomLocation);
+    const missingSeedLocations = findMissingSeedLocations(existingRemoteLocations);
+    for (const loc of missingSeedLocations) {
+      primaryWrites.push(setDoc(doc(db, 'locations', loc.id), loc));
+    }
+
+    const BATCH_SIZE = 25;
+    for (let i = 0; i < primaryWrites.length; i += BATCH_SIZE) {
+      await Promise.all(primaryWrites.slice(i, i + BATCH_SIZE));
+    }
+
+    const secondaryWrites: Promise<void>[] = [];
+
+    if (ridesSnap.empty) {
+      for (const r of DEFAULT_RIDES) {
+        const rideDocRef = doc(db, 'rides', r.id);
+        secondaryWrites.push(
+          (async () => {
+            const {
+              commissionAmount: _ca,
+              commissionDeducted: _cd,
+              commissionRate: _cr,
+              commissionMode: _cm,
+              ...baseRide
+            } = r;
+            await setDoc(rideDocRef, {
+              ...baseRide,
+              driverId: '',
+              driverName: '',
+              driverPhone: '',
+              driverVehicleNumber: '',
+              status: 'searching',
+              updatedAt: baseRide.createdAt,
+            });
+            if (r.status !== 'searching') {
+              await updateDoc(rideDocRef, {
+                driverId: r.driverId || '',
+                driverName: r.driverName || '',
+                driverPhone: r.driverPhone || '',
+                driverVehicleNumber: r.driverVehicleNumber || '',
+                status: 'accepted',
+                updatedAt: Math.max(baseRide.createdAt, r.updatedAt - 300),
+              });
+              await updateDoc(rideDocRef, {
+                status: 'arrived',
+                updatedAt: Math.max(baseRide.createdAt, r.updatedAt - 200),
+              });
+              await updateDoc(rideDocRef, {
+                status: 'on_trip',
+                updatedAt: Math.max(baseRide.createdAt, r.updatedAt - 100),
+              });
+              await updateDoc(rideDocRef, {
+                status: 'completed',
+                commissionRate: r.commissionRate ?? DEFAULT_COMMISSION_RATE,
+                commissionAmount:
+                  r.commissionAmount ??
+                  calculateCommissionAmount(r.fare, r.commissionRate ?? DEFAULT_COMMISSION_RATE),
+                commissionDeducted: true,
+                updatedAt: r.updatedAt,
+              });
+            }
+          })()
+        );
+      }
+    }
+
+    if (commPaySnap.empty) {
+      for (const cp of DEFAULT_COMMISSION_PAYMENTS) {
+        secondaryWrites.push(setDoc(doc(db, 'commission_payments', cp.id), cp));
+      }
+    }
+
+    for (let i = 0; i < secondaryWrites.length; i += BATCH_SIZE) {
+      await Promise.all(secondaryWrites.slice(i, i + BATCH_SIZE));
+    }
+  } catch (err) {
+    console.warn('Firestore Admin seed sync warning:', err);
+  }
 }
 
 function readLocalLocationsWithSeed(): CustomLocation[] {
@@ -359,16 +515,28 @@ export function useGotiRideStore() {
       setConnectionMode('firestore');
       setConnectionNote(`Connected · ${firebaseConfig.projectId}`);
 
+      await seedFirestoreIfAdminVerified();
+      if (!active) return;
+
       unsubs.push(
         onSnapshot(
           query(collection(db, 'users'), where('createdAt', '>', 0)),
           (snap) => {
             const list = snap.docs.map((d) => d.data() as User);
-            if (list.length > 0) {
+            if (list.length > 0 || !snap.metadata.fromCache) {
               const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
-              void migrateLegacyUserHashes(sorted).then(({ next }) => {
+              void migrateLegacyUserHashes(sorted).then(({ next, changed }) => {
                 if (!active) return;
-                commitUsers(next);
+                if (next.length > 0) commitUsers(next);
+                if (isVerifiedFirebaseAdmin()) {
+                  for (const u of changed) {
+                    updateDoc(doc(db!, 'users', u.id), {
+                      password: u.password,
+                      ...(u.recoveryPinHash ? { recoveryPinHash: u.recoveryPinHash } : {}),
+                      updatedAt: Date.now(),
+                    }).catch(() => {});
+                  }
+                }
               });
             }
           },
@@ -383,11 +551,20 @@ export function useGotiRideStore() {
           query(collection(db, 'drivers'), where('createdAt', '>', 0)),
           (snap) => {
             const list = snap.docs.map((d) => d.data() as Driver);
-            if (list.length > 0) {
+            if (list.length > 0 || !snap.metadata.fromCache) {
               const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
-              void migrateLegacyDriverHashes(sorted).then(({ next }) => {
+              void migrateLegacyDriverHashes(sorted).then(({ next, changed }) => {
                 if (!active) return;
-                commitDrivers(next);
+                if (next.length > 0) commitDrivers(next);
+                if (isVerifiedFirebaseAdmin()) {
+                  for (const d of changed) {
+                    updateDoc(doc(db!, 'drivers', d.id), {
+                      password: d.password,
+                      ...(d.recoveryPinHash ? { recoveryPinHash: d.recoveryPinHash } : {}),
+                      updatedAt: Date.now(),
+                    }).catch(() => {});
+                  }
+                }
               });
             }
           },
@@ -403,7 +580,19 @@ export function useGotiRideStore() {
           (snap) => {
             if (snap.exists()) {
               const data = normalizeFaresZones(snap.data() as FaresZonesConfig);
-              commitFaresZones(data);
+              if (needsNarail39Upgrade(data.zones) && isVerifiedFirebaseAdmin()) {
+                const upgraded: FaresZonesConfig = {
+                  ...data,
+                  id: 'default',
+                  zones: DEFAULT_ZONES,
+                  fares: data.fares?.length === 5 ? data.fares : DEFAULT_FARES_ZONES.fares,
+                  updatedAt: Date.now(),
+                };
+                commitFaresZones(upgraded);
+                setDoc(doc(db!, 'fares_zones', 'default'), upgraded).catch(() => {});
+              } else {
+                commitFaresZones(data);
+              }
             }
           },
           (err) => {
@@ -485,6 +674,22 @@ export function useGotiRideStore() {
     };
   }, []);
 
+  // --- Admin Helper & Seed Sync ---
+
+  function assertFirestoreAdminWriteReady() {
+    if (connectionMode === 'firestore' && db && !isVerifiedFirebaseAdmin()) {
+      throw new Error(
+        `ডাটাবেসে পরিবর্তন সেভ করতে উপরের ব্যানার থেকে Google অ্যাডমিন অ্যাকাউন্ট (${AUTHORIZED_ADMIN_EMAIL}) যাচাই করে নিন।`
+      );
+    }
+  }
+
+  async function syncSeedToFirestore() {
+    if (connectionMode !== 'firestore' || !db) return;
+    assertFirestoreAdminWriteReady();
+    await seedFirestoreIfAdminVerified();
+  }
+
   // --- CRUD Actions ---
 
   async function createUser(input: {
@@ -546,9 +751,10 @@ export function useGotiRideStore() {
   async function updateUser(
     id: string,
     patch: Partial<
-      Pick<User, 'name' | 'phone' | 'password' | 'securityQuestion' | 'recoveryPinHash'>
+      Pick<User, 'name' | 'phone' | 'password' | 'status' | 'securityQuestion' | 'recoveryPinHash'>
     > & { recoveryAnswer?: string },
     caller: {
+      adminToken?: string | null;
       actorUserId?: string | null;
       recoveryProofAnswer?: string;
     } = {}
@@ -557,22 +763,27 @@ export function useGotiRideStore() {
     const existing = prevUsers.find((u) => u.id === id);
     if (!existing) return;
 
+    const isAdmin = isValidAdminSession(caller.adminToken);
     const isSelf = Boolean(caller.actorUserId && caller.actorUserId === id);
     const isRecoveryAttempt =
       Boolean(caller.recoveryProofAnswer) &&
       Object.keys(patch).length === 1 &&
       patch.password !== undefined;
 
-    if (isRecoveryAttempt) {
-      const cleanProof = sanitizeStr(caller.recoveryProofAnswer || '', 64).toLowerCase();
-      const pinOk =
-        Boolean(existing.recoveryPinHash) &&
-        (await verifyPassword(cleanProof, existing.recoveryPinHash!));
-      if (!pinOk) {
-        throw new Error('রিকভারি পিন যাচাই ব্যর্থ হয়েছে।');
+    if (!isAdmin) {
+      if (isRecoveryAttempt) {
+        const cleanProof = sanitizeStr(caller.recoveryProofAnswer || '', 64).toLowerCase();
+        const pinOk =
+          Boolean(existing.recoveryPinHash) &&
+          (await verifyPassword(cleanProof, existing.recoveryPinHash!));
+        if (!pinOk) {
+          throw new Error('রিকভারি পিন যাচাই ব্যর্থ হয়েছে।');
+        }
+      } else if (!isSelf) {
+        throw new Error('অন্য যাত্রীর তথ্য পরিবর্তনের অনুমতি নেই।');
       }
-    } else if (!isSelf) {
-      throw new Error('অন্য যাত্রীর তথ্য পরিবর্তনের অনুমতি নেই।');
+    } else if (patch.status !== undefined) {
+      assertFirestoreAdminWriteReady();
     }
 
     const nextName = patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name;
@@ -627,7 +838,7 @@ export function useGotiRideStore() {
       password: nextPassword,
       ...(nextSecurityQuestion !== undefined ? { securityQuestion: nextSecurityQuestion } : {}),
       ...(nextRecoveryHash !== undefined ? { recoveryPinHash: nextRecoveryHash } : {}),
-      status: existing.status,
+      status: isAdmin && patch.status !== undefined ? patch.status : existing.status,
       updatedAt: now,
     };
 
@@ -636,14 +847,8 @@ export function useGotiRideStore() {
 
     if (connectionMode === 'firestore' && db) {
       try {
-        const onlyPasswordReset =
-          Object.keys(patch).length === 1 && patch.password !== undefined;
-        if (onlyPasswordReset) {
-          await updateDoc(doc(db, 'users', id), {
-            password: updated.password,
-            updatedAt: now,
-          });
-        } else {
+        if (isAdmin) {
+          assertFirestoreAdminWriteReady();
           await updateDoc(doc(db, 'users', id), {
             name: updated.name,
             phone: updated.phone,
@@ -654,8 +859,31 @@ export function useGotiRideStore() {
             ...(updated.recoveryPinHash !== undefined
               ? { recoveryPinHash: updated.recoveryPinHash }
               : {}),
+            status: updated.status,
             updatedAt: now,
           });
+        } else {
+          const onlyPasswordReset =
+            Object.keys(patch).length === 1 && patch.password !== undefined;
+          if (onlyPasswordReset) {
+            await updateDoc(doc(db, 'users', id), {
+              password: updated.password,
+              updatedAt: now,
+            });
+          } else {
+            await updateDoc(doc(db, 'users', id), {
+              name: updated.name,
+              phone: updated.phone,
+              password: updated.password,
+              ...(updated.securityQuestion !== undefined
+                ? { securityQuestion: updated.securityQuestion }
+                : {}),
+              ...(updated.recoveryPinHash !== undefined
+                ? { recoveryPinHash: updated.recoveryPinHash }
+                : {}),
+              updatedAt: now,
+            });
+          }
         }
       } catch (err) {
         commitUsers(prevUsers);
@@ -664,23 +892,53 @@ export function useGotiRideStore() {
     }
   }
 
-  async function createDriver(input: {
-    name: string;
-    phone: string;
-    password: string;
-    vehicleType: Driver['vehicleType'];
-    vehicleNumber?: string;
-    nidNumber?: string;
-    serviceArea?: string;
-    vehicleModel?: string;
-    licenseNumber?: string;
-    seatCapacity?: string;
-    ambulanceCategory?: string;
-    hospitalName?: string;
-    emergencyContactPhone?: string;
-    securityQuestion?: string;
-    recoveryAnswer?: string;
-  }) {
+  async function deleteUser(id: string, adminToken?: string | null) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া যাত্রী মুছে ফেলা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const prevUsers = usersRef.current;
+    const next = prevUsers.filter((u) => u.id !== id);
+    commitUsers(next);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await deleteDoc(doc(db, 'users', id));
+      } catch (err) {
+        commitUsers(prevUsers);
+        handleFirestoreError(err, OperationType.DELETE, `users/${id}`);
+      }
+    }
+  }
+
+  async function createDriver(
+    input: {
+      name: string;
+      phone: string;
+      password: string;
+      vehicleType: Driver['vehicleType'];
+      vehicleNumber?: string;
+      nidNumber?: string;
+      serviceArea?: string;
+      adminNote?: string;
+      vehicleModel?: string;
+      licenseNumber?: string;
+      seatCapacity?: string;
+      ambulanceCategory?: string;
+      hospitalName?: string;
+      emergencyContactPhone?: string;
+      status?: Driver['status'];
+      isOnline?: boolean;
+      walletBalance?: number;
+      securityQuestion?: string;
+      recoveryAnswer?: string;
+    },
+    caller: { adminToken?: string | null } = {}
+  ) {
+    const isAdmin = isValidAdminSession(caller.adminToken);
+    if (isAdmin) {
+      assertFirestoreAdminWriteReady();
+    }
     const cleanName = sanitizeStr(input.name, 100);
     if (cleanName.length < 2) {
       throw new Error('রাইডারের পূর্ণ নাম (কমপক্ষে ২ অক্ষর) লিখুন।');
@@ -697,6 +955,13 @@ export function useGotiRideStore() {
     if (!isHashedPassword(rawPass) && rawPass.length < 4) {
       throw new Error('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
     }
+    if (
+      isAdmin &&
+      input.walletBalance !== undefined &&
+      !Number.isFinite(Number(input.walletBalance))
+    ) {
+      throw new Error('সঠিক ওয়ালেট ব্যালেন্স সংখ্যা দিন।');
+    }
 
     const now = Date.now();
     const hashedPassword = await hashPassword(rawPass);
@@ -704,8 +969,20 @@ export function useGotiRideStore() {
     const recoveryPinHash = cleanRecovery ? await hashPassword(cleanRecovery) : '';
     const securityQuestion = sanitizeStr(input.securityQuestion || '', 160);
 
+    const assignedStatus: Driver['status'] = isAdmin ? input.status || 'pending' : 'pending';
+    const assignedOnline =
+      isAdmin && assignedStatus === 'approved' ? Boolean(input.isOnline ?? false) : false;
+    const assignedWallet = isAdmin
+      ? input.walletBalance !== undefined && Number.isFinite(Number(input.walletBalance))
+        ? Math.max(-100000, Math.min(1000000, Math.round(Number(input.walletBalance))))
+        : assignedStatus === 'approved'
+          ? INITIAL_RIDER_WALLET_BALANCE
+          : 0
+      : 0;
+
     const nidNumber = sanitizeStr(input.nidNumber || '', 32);
     const serviceArea = sanitizeStr(input.serviceArea || '', 64);
+    const adminNote = isAdmin ? sanitizeStr(input.adminNote || '', 200) : '';
     const vehicleModel = sanitizeStr(input.vehicleModel || '', 100);
     const licenseNumber = sanitizeStr(input.licenseNumber || '', 64);
     const seatCapacity = sanitizeStr(input.seatCapacity || '', 32);
@@ -713,7 +990,6 @@ export function useGotiRideStore() {
     const hospitalName = sanitizeStr(input.hospitalName || '', 120);
     const emergencyContactPhone = sanitizeStr(input.emergencyContactPhone || '', 32);
 
-    // Every self-registered rider strictly defaults to 'pending' and offline until Admin approval.
     const newDriver: Driver = {
       id: generateSafeId('drv'),
       name: cleanName,
@@ -725,15 +1001,16 @@ export function useGotiRideStore() {
       vehicleNumber: sanitizeStr(input.vehicleNumber || '', 64),
       ...(nidNumber ? { nidNumber } : {}),
       ...(serviceArea ? { serviceArea } : {}),
+      ...(adminNote ? { adminNote } : {}),
       ...(vehicleModel ? { vehicleModel } : {}),
       ...(licenseNumber ? { licenseNumber } : {}),
       ...(seatCapacity ? { seatCapacity } : {}),
       ...(ambulanceCategory ? { ambulanceCategory } : {}),
       ...(hospitalName ? { hospitalName } : {}),
       ...(emergencyContactPhone ? { emergencyContactPhone } : {}),
-      status: 'pending',
-      isOnline: false,
-      walletBalance: 0,
+      status: assignedStatus,
+      isOnline: assignedOnline,
+      walletBalance: assignedWallet,
       totalCommissionPaid: 0,
       createdAt: now,
       updatedAt: now,
@@ -767,16 +1044,21 @@ export function useGotiRideStore() {
         | 'vehicleNumber'
         | 'nidNumber'
         | 'serviceArea'
+        | 'adminNote'
         | 'vehicleModel'
         | 'licenseNumber'
         | 'seatCapacity'
         | 'ambulanceCategory'
         | 'hospitalName'
         | 'emergencyContactPhone'
+        | 'status'
         | 'isOnline'
+        | 'walletBalance'
+        | 'totalCommissionPaid'
       >
     > & { recoveryAnswer?: string },
     caller: {
+      adminToken?: string | null;
       actorDriverId?: string | null;
       recoveryProofAnswer?: string;
     } = {}
@@ -785,22 +1067,35 @@ export function useGotiRideStore() {
     const existing = prevDrivers.find((d) => d.id === id);
     if (!existing) return;
 
+    const isAdmin = isValidAdminSession(caller.adminToken);
     const isSelf = Boolean(caller.actorDriverId && caller.actorDriverId === id);
     const isRecoveryAttempt =
       Boolean(caller.recoveryProofAnswer) &&
       Object.keys(patch).length === 1 &&
       patch.password !== undefined;
 
-    if (isRecoveryAttempt) {
-      const cleanProof = sanitizeStr(caller.recoveryProofAnswer || '', 64).toLowerCase();
-      const pinOk =
-        Boolean(existing.recoveryPinHash) &&
-        (await verifyPassword(cleanProof, existing.recoveryPinHash!));
-      if (!pinOk) {
-        throw new Error('রিকভারি পিন যাচাই ব্যর্থ হয়েছে।');
+    if (!isAdmin) {
+      if (isRecoveryAttempt) {
+        const cleanProof = sanitizeStr(caller.recoveryProofAnswer || '', 64).toLowerCase();
+        const pinOk =
+          Boolean(existing.recoveryPinHash) &&
+          (await verifyPassword(cleanProof, existing.recoveryPinHash!));
+        if (!pinOk) {
+          throw new Error('রিকভারি পিন যাচাই ব্যর্থ হয়েছে।');
+        }
+      } else if (!isSelf) {
+        throw new Error('অন্য রাইডারের প্রোফাইল পরিবর্তনের অনুমতি নেই।');
       }
-    } else if (!isSelf) {
-      throw new Error('অন্য রাইডারের প্রোফাইল পরিবর্তনের অনুমতি নেই।');
+      if (
+        patch.status !== undefined ||
+        patch.walletBalance !== undefined ||
+        patch.totalCommissionPaid !== undefined ||
+        patch.adminNote !== undefined
+      ) {
+        throw new Error('এই পরিবর্তন শুধুমাত্র অ্যাডমিন করতে পারবেন।');
+      }
+    } else {
+      assertFirestoreAdminWriteReady();
     }
 
     const nextName = patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name;
@@ -826,13 +1121,29 @@ export function useGotiRideStore() {
         throw new Error('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
       }
     }
+    if (
+      isAdmin &&
+      patch.walletBalance !== undefined &&
+      !Number.isFinite(Number(patch.walletBalance))
+    ) {
+      throw new Error('সঠিক ওয়ালেট ব্যালেন্স সংখ্যা দিন।');
+    }
+    if (
+      isAdmin &&
+      patch.totalCommissionPaid !== undefined &&
+      !Number.isFinite(Number(patch.totalCommissionPaid))
+    ) {
+      throw new Error('সঠিক কমিশন পরিমাণের সংখ্যা দিন।');
+    }
 
     const minThreshold =
       faresZonesRef.current.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
-    const targetWallet = getDriverWalletBalance(existing);
-    const nextStatus = existing.status;
+    const targetWallet =
+      isAdmin && patch.walletBalance !== undefined
+        ? Math.max(-100000, Math.min(1000000, Math.round(Number(patch.walletBalance))))
+        : getDriverWalletBalance(existing);
+    const nextStatus = isAdmin && patch.status !== undefined ? patch.status : existing.status;
 
-    // Only Approved riders with sufficient wallet balance can go online
     if (patch.isOnline === true && (nextStatus !== 'approved' || targetWallet < minThreshold)) {
       throw new Error(
         nextStatus !== 'approved'
@@ -861,13 +1172,13 @@ export function useGotiRideStore() {
         : existing.securityQuestion;
 
     const nextNidNumber =
-      patch.nidNumber !== undefined
-        ? sanitizeStr(patch.nidNumber, 32)
-        : existing.nidNumber;
+      patch.nidNumber !== undefined ? sanitizeStr(patch.nidNumber, 32) : existing.nidNumber;
     const nextServiceArea =
-      patch.serviceArea !== undefined
-        ? sanitizeStr(patch.serviceArea, 64)
-        : existing.serviceArea;
+      patch.serviceArea !== undefined ? sanitizeStr(patch.serviceArea, 64) : existing.serviceArea;
+    const nextAdminNote =
+      isAdmin && patch.adminNote !== undefined
+        ? sanitizeStr(patch.adminNote, 200)
+        : existing.adminNote;
     const nextVehicleModel =
       patch.vehicleModel !== undefined
         ? sanitizeStr(patch.vehicleModel, 100)
@@ -914,6 +1225,7 @@ export function useGotiRideStore() {
           : existing.vehicleNumber,
       ...(nextNidNumber !== undefined ? { nidNumber: nextNidNumber } : {}),
       ...(nextServiceArea !== undefined ? { serviceArea: nextServiceArea } : {}),
+      ...(nextAdminNote !== undefined ? { adminNote: nextAdminNote } : {}),
       ...(nextVehicleModel !== undefined ? { vehicleModel: nextVehicleModel } : {}),
       ...(nextLicenseNumber !== undefined ? { licenseNumber: nextLicenseNumber } : {}),
       ...(nextSeatCapacity !== undefined ? { seatCapacity: nextSeatCapacity } : {}),
@@ -925,7 +1237,10 @@ export function useGotiRideStore() {
       status: nextStatus,
       isOnline: nextIsOnline,
       walletBalance: targetWallet,
-      totalCommissionPaid: existing.totalCommissionPaid ?? 0,
+      totalCommissionPaid:
+        isAdmin && patch.totalCommissionPaid !== undefined
+          ? Math.max(0, Math.round(Number(patch.totalCommissionPaid)))
+          : existing.totalCommissionPaid ?? 0,
       updatedAt: now,
     };
 
@@ -934,18 +1249,8 @@ export function useGotiRideStore() {
 
     if (connectionMode === 'firestore' && db) {
       try {
-        const keys = Object.keys(patch);
-        if (keys.length === 1 && patch.isOnline !== undefined) {
-          await updateDoc(doc(db, 'drivers', id), {
-            isOnline: updated.isOnline,
-            updatedAt: now,
-          });
-        } else if (keys.length === 1 && patch.password !== undefined) {
-          await updateDoc(doc(db, 'drivers', id), {
-            password: updated.password,
-            updatedAt: now,
-          });
-        } else {
+        if (isAdmin) {
+          assertFirestoreAdminWriteReady();
           await updateDoc(doc(db, 'drivers', id), {
             name: updated.name,
             phone: updated.phone,
@@ -960,6 +1265,7 @@ export function useGotiRideStore() {
             vehicleNumber: updated.vehicleNumber,
             ...(updated.nidNumber !== undefined ? { nidNumber: updated.nidNumber } : {}),
             ...(updated.serviceArea !== undefined ? { serviceArea: updated.serviceArea } : {}),
+            ...(updated.adminNote !== undefined ? { adminNote: updated.adminNote } : {}),
             ...(updated.vehicleModel !== undefined ? { vehicleModel: updated.vehicleModel } : {}),
             ...(updated.licenseNumber !== undefined
               ? { licenseNumber: updated.licenseNumber }
@@ -972,12 +1278,577 @@ export function useGotiRideStore() {
             ...(updated.emergencyContactPhone !== undefined
               ? { emergencyContactPhone: updated.emergencyContactPhone }
               : {}),
+            status: updated.status,
+            isOnline: updated.isOnline,
+            walletBalance: updated.walletBalance,
+            totalCommissionPaid: updated.totalCommissionPaid,
             updatedAt: now,
           });
+        } else {
+          const keys = Object.keys(patch);
+          if (keys.length === 1 && patch.isOnline !== undefined) {
+            await updateDoc(doc(db, 'drivers', id), {
+              isOnline: updated.isOnline,
+              updatedAt: now,
+            });
+          } else if (keys.length === 1 && patch.password !== undefined) {
+            await updateDoc(doc(db, 'drivers', id), {
+              password: updated.password,
+              updatedAt: now,
+            });
+          } else {
+            await updateDoc(doc(db, 'drivers', id), {
+              name: updated.name,
+              phone: updated.phone,
+              password: updated.password,
+              ...(updated.securityQuestion !== undefined
+                ? { securityQuestion: updated.securityQuestion }
+                : {}),
+              ...(updated.recoveryPinHash !== undefined
+                ? { recoveryPinHash: updated.recoveryPinHash }
+                : {}),
+              vehicleType: updated.vehicleType,
+              vehicleNumber: updated.vehicleNumber,
+              ...(updated.nidNumber !== undefined ? { nidNumber: updated.nidNumber } : {}),
+              ...(updated.serviceArea !== undefined ? { serviceArea: updated.serviceArea } : {}),
+              ...(updated.vehicleModel !== undefined ? { vehicleModel: updated.vehicleModel } : {}),
+              ...(updated.licenseNumber !== undefined
+                ? { licenseNumber: updated.licenseNumber }
+                : {}),
+              ...(updated.seatCapacity !== undefined ? { seatCapacity: updated.seatCapacity } : {}),
+              ...(updated.ambulanceCategory !== undefined
+                ? { ambulanceCategory: updated.ambulanceCategory }
+                : {}),
+              ...(updated.hospitalName !== undefined ? { hospitalName: updated.hospitalName } : {}),
+              ...(updated.emergencyContactPhone !== undefined
+                ? { emergencyContactPhone: updated.emergencyContactPhone }
+                : {}),
+              updatedAt: now,
+            });
+          }
         }
       } catch (err) {
         commitDrivers(prevDrivers);
         handleFirestoreError(err, OperationType.UPDATE, `drivers/${id}`);
+      }
+    }
+  }
+
+  async function deleteDriver(id: string, adminToken?: string | null) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া রাইডার মুছে ফেলা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const prevDrivers = driversRef.current;
+    const next = prevDrivers.filter((d) => d.id !== id);
+    commitDrivers(next);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await deleteDoc(doc(db, 'drivers', id));
+      } catch (err) {
+        commitDrivers(prevDrivers);
+        handleFirestoreError(err, OperationType.DELETE, `drivers/${id}`);
+      }
+    }
+  }
+
+  async function saveFaresZones(
+    nextZones: Zone[],
+    nextFares: VehicleFare[],
+    settingsPatch?: {
+      fareRoundingStep?: 1 | 5 | 10;
+      globalAdjustmentPercent?: number;
+      nightPeakEnabled?: boolean;
+      nightPeakCharge?: number;
+      commissionRate?: number;
+      commissionMode?: CommissionMode;
+      fixedCommissionAmount?: number;
+      minWalletThreshold?: number;
+      adminBkashNumber?: string;
+      adminNagadNumber?: string;
+      requireRiderApproval?: boolean;
+    },
+    adminToken?: string | null
+  ) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া ভাড়া বা জোন সেটিংস পরিবর্তন করা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    if (
+      (settingsPatch?.commissionRate !== undefined &&
+        !Number.isFinite(Number(settingsPatch.commissionRate))) ||
+      (settingsPatch?.fixedCommissionAmount !== undefined &&
+        !Number.isFinite(Number(settingsPatch.fixedCommissionAmount))) ||
+      (settingsPatch?.minWalletThreshold !== undefined &&
+        !Number.isFinite(Number(settingsPatch.minWalletThreshold))) ||
+      (settingsPatch?.nightPeakCharge !== undefined &&
+        !Number.isFinite(Number(settingsPatch.nightPeakCharge))) ||
+      (settingsPatch?.globalAdjustmentPercent !== undefined &&
+        !Number.isFinite(Number(settingsPatch.globalAdjustmentPercent)))
+    ) {
+      throw new Error('ভাড়া ও কমিশন সেটিংসে সঠিক সংখ্যা দিন।');
+    }
+
+    const prevFaresZones = faresZonesRef.current;
+    const sanitizedZones: Zone[] = nextZones.slice(0, 100).map((z) => ({
+      ...z,
+      id: sanitizeId(z.id) || generateSafeId('zone'),
+      nameBn: sanitizeStr(z.nameBn, 80),
+      nameEn: sanitizeStr(z.nameEn, 80),
+      points: (z.points || []).slice(0, 20).map((pt) => ({
+        ...pt,
+        id: sanitizeId(pt.id) || generateSafeId('pt'),
+        nameBn: sanitizeStr(pt.nameBn, 80),
+        nameEn: sanitizeStr(pt.nameEn, 80),
+      })),
+    }));
+    const sanitizedFares: VehicleFare[] = nextFares.slice(0, 5).map((f) => {
+      const baseFare = Math.max(0, Math.min(50000, Math.round(Number(f.baseFare) || 0)));
+      const minFare = Math.max(
+        0,
+        Math.min(50000, Math.round(Number(f.minFare !== undefined ? f.minFare : baseFare) || 0))
+      );
+      const adjustmentPercent = Math.max(
+        -50,
+        Math.min(200, Math.round(Number(f.adjustmentPercent) || 0))
+      );
+      const extraCharge = Math.max(0, Math.min(5000, Math.round(Number(f.extraCharge) || 0)));
+      return {
+        ...f,
+        nameEn: sanitizeStr(f.nameEn, 40),
+        capacity: sanitizeStr(f.capacity, 40),
+        baseFare,
+        perKmRate: Math.max(0, Math.min(5000, Math.round(Number(f.perKmRate) || 0))),
+        minFare,
+        adjustmentPercent,
+        extraCharge,
+        etaMinutes: Math.max(1, Math.min(180, Math.round(Number(f.etaMinutes) || 1))),
+      };
+    });
+
+    const rawStep = settingsPatch?.fareRoundingStep ?? prevFaresZones.fareRoundingStep;
+    const fareRoundingStep: 1 | 5 | 10 =
+      rawStep === 10 || rawStep === 1 ? rawStep : DEFAULT_FARE_ROUNDING_STEP;
+
+    const now = Date.now();
+    const updated: FaresZonesConfig = {
+      id: prevFaresZones.id || 'default',
+      zones: sanitizedZones,
+      fares: sanitizedFares,
+      fareRoundingStep,
+      globalAdjustmentPercent:
+        settingsPatch?.globalAdjustmentPercent !== undefined
+          ? Math.max(
+              -50,
+              Math.min(200, Math.round(Number(settingsPatch.globalAdjustmentPercent) || 0))
+            )
+          : prevFaresZones.globalAdjustmentPercent ?? DEFAULT_GLOBAL_ADJUSTMENT_PERCENT,
+      nightPeakEnabled:
+        settingsPatch?.nightPeakEnabled !== undefined
+          ? Boolean(settingsPatch.nightPeakEnabled)
+          : prevFaresZones.nightPeakEnabled ?? DEFAULT_NIGHT_PEAK_ENABLED,
+      nightPeakCharge:
+        settingsPatch?.nightPeakCharge !== undefined
+          ? Math.max(0, Math.min(2000, Math.round(Number(settingsPatch.nightPeakCharge) || 0)))
+          : prevFaresZones.nightPeakCharge ?? DEFAULT_NIGHT_PEAK_CHARGE,
+      commissionRate:
+        settingsPatch?.commissionRate !== undefined
+          ? Math.max(0, Math.min(50, Number(settingsPatch.commissionRate)))
+          : prevFaresZones.commissionRate ?? DEFAULT_COMMISSION_RATE,
+      commissionMode:
+        settingsPatch?.commissionMode !== undefined
+          ? settingsPatch.commissionMode === 'fixed'
+            ? 'fixed'
+            : 'percent'
+          : prevFaresZones.commissionMode ?? DEFAULT_COMMISSION_MODE,
+      fixedCommissionAmount:
+        settingsPatch?.fixedCommissionAmount !== undefined
+          ? Math.max(
+              0,
+              Math.min(5000, Math.round(Number(settingsPatch.fixedCommissionAmount) || 0))
+            )
+          : prevFaresZones.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION,
+      minWalletThreshold:
+        settingsPatch?.minWalletThreshold !== undefined
+          ? Math.max(-10000, Math.min(5000, Number(settingsPatch.minWalletThreshold)))
+          : prevFaresZones.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD,
+      adminBkashNumber:
+        settingsPatch?.adminBkashNumber !== undefined
+          ? sanitizeStr(settingsPatch.adminBkashNumber, 32)
+          : prevFaresZones.adminBkashNumber || DEFAULT_ADMIN_BKASH,
+      adminNagadNumber:
+        settingsPatch?.adminNagadNumber !== undefined
+          ? sanitizeStr(settingsPatch.adminNagadNumber, 32)
+          : prevFaresZones.adminNagadNumber || DEFAULT_ADMIN_NAGAD,
+      requireRiderApproval:
+        settingsPatch?.requireRiderApproval !== undefined
+          ? Boolean(settingsPatch.requireRiderApproval)
+          : prevFaresZones.requireRiderApproval ?? DEFAULT_REQUIRE_RIDER_APPROVAL,
+      updatedAt: now,
+    };
+
+    commitFaresZones(updated);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await setDoc(doc(db, 'fares_zones', updated.id), updated);
+      } catch (err) {
+        commitFaresZones(prevFaresZones);
+        handleFirestoreError(err, OperationType.WRITE, `fares_zones/${updated.id}`);
+      }
+    }
+  }
+
+  async function reviewWalletTopUp(
+    topupId: string,
+    decision: 'approved' | 'rejected',
+    adminNote?: string,
+    adminToken?: string | null
+  ) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া ওয়ালেট টপ-আপ পর্যালোচনা করা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const prevTopUps = walletTopUpsRef.current;
+    const prevDrivers = driversRef.current;
+    const existing = prevTopUps.find((t) => t.id === topupId);
+    if (!existing || existing.status !== 'pending') return;
+
+    const now = Date.now();
+    const cleanNote = sanitizeStr(
+      adminNote ||
+        (decision === 'approved'
+          ? 'অ্যাডমিন যাচাই করে ব্যালেন্স যোগ করেছেন'
+          : 'Transaction ID যাচাই করা যায়নি'),
+      200
+    );
+
+    const nextTopUps = prevTopUps.map((t) =>
+      t.id === topupId
+        ? {
+            ...t,
+            status: decision,
+            adminNote: cleanNote,
+            reviewedAt: now,
+            updatedAt: now,
+          }
+        : t
+    );
+    commitWalletTopUps(nextTopUps);
+
+    let nextDriverBalance: number | null = null;
+    if (decision === 'approved') {
+      const drv = prevDrivers.find((d) => d.id === existing.driverId);
+      if (drv) {
+        nextDriverBalance = Math.round(getDriverWalletBalance(drv) + existing.amount);
+        const nextDrivers = prevDrivers.map((d) =>
+          d.id === drv.id
+            ? {
+                ...d,
+                walletBalance: nextDriverBalance!,
+                updatedAt: now,
+              }
+            : d
+        );
+        commitDrivers(nextDrivers);
+      }
+    }
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await updateDoc(doc(db, 'wallet_topups', topupId), {
+          status: decision,
+          adminNote: cleanNote,
+          reviewedAt: now,
+          updatedAt: now,
+        });
+        if (decision === 'approved' && nextDriverBalance !== null) {
+          await updateDoc(doc(db, 'drivers', existing.driverId), {
+            walletBalance: nextDriverBalance,
+            updatedAt: now,
+          });
+        }
+      } catch (err) {
+        commitWalletTopUps(prevTopUps);
+        commitDrivers(prevDrivers);
+        handleFirestoreError(err, OperationType.UPDATE, `wallet_topups/${topupId}`);
+      }
+    }
+  }
+
+  async function createLocation(
+    input: {
+      nameBn: string;
+      nameEn?: string;
+      searchKeywords?: string;
+      upazila: string;
+      district?: string;
+      lat?: number;
+      lng?: number;
+      landmarkNote?: string;
+      active?: boolean;
+    },
+    adminToken?: string | null
+  ) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া লোকেশন যোগ করা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const cleanNameBn = sanitizeStr(input.nameBn, 100);
+    if (cleanNameBn.length < 2) {
+      throw new Error('এলাকা বা স্ট্যান্ডের বাংলা নাম লিখুন।');
+    }
+    const prevLocations = locationsRef.current;
+    const now = Date.now();
+    const cleanNameEn = sanitizeStr(input.nameEn || '', 100);
+    const cleanKeywords = sanitizeStr(
+      input.searchKeywords || [cleanNameBn, cleanNameEn, input.upazila].filter(Boolean).join(', '),
+      300
+    );
+    const cleanNote = sanitizeStr(input.landmarkNote || '', 160);
+    const validLat =
+      typeof input.lat === 'number' &&
+      Number.isFinite(input.lat) &&
+      input.lat >= -90 &&
+      input.lat <= 90;
+    const validLng =
+      typeof input.lng === 'number' &&
+      Number.isFinite(input.lng) &&
+      input.lng >= -180 &&
+      input.lng <= 180;
+
+    const newLoc: CustomLocation = {
+      id: generateSafeId('loc'),
+      nameBn: cleanNameBn,
+      ...(cleanNameEn ? { nameEn: cleanNameEn } : {}),
+      ...(cleanKeywords ? { searchKeywords: cleanKeywords } : {}),
+      upazila: sanitizeStr(input.upazila || 'নড়াইল সদর', 64),
+      district: sanitizeStr(input.district || 'নড়াইল', 64),
+      ...(validLat && validLng
+        ? { lat: Number(input.lat!.toFixed(6)), lng: Number(input.lng!.toFixed(6)) }
+        : {}),
+      ...(cleanNote ? { landmarkNote: cleanNote } : {}),
+      active: input.active !== undefined ? Boolean(input.active) : true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const next = [newLoc, ...prevLocations];
+    commitLocations(next);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await setDoc(doc(db, 'locations', newLoc.id), newLoc);
+      } catch (err) {
+        commitLocations(prevLocations);
+        handleFirestoreError(err, OperationType.CREATE, `locations/${newLoc.id}`);
+      }
+    }
+    return newLoc;
+  }
+
+  async function updateLocation(
+    id: string,
+    patch: Partial<Omit<CustomLocation, 'id' | 'createdAt' | 'updatedAt'>>,
+    adminToken?: string | null
+  ) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া লোকেশন পরিবর্তন করা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const prevLocations = locationsRef.current;
+    const existing = prevLocations.find((l) => l.id === id);
+    if (!existing) {
+      throw new Error('নির্বাচিত লোকেশনটি খুঁজে পাওয়া যায়নি।');
+    }
+
+    const now = Math.max(Date.now(), existing.createdAt);
+    const cleanNameBn =
+      'nameBn' in patch && patch.nameBn !== undefined
+        ? sanitizeStr(patch.nameBn, 100)
+        : existing.nameBn;
+    if (cleanNameBn.length < 2) {
+      throw new Error('এলাকা বা স্ট্যান্ডের বাংলা নাম কমপক্ষে ২ অক্ষরের হতে হবে।');
+    }
+
+    const cleanNameEn =
+      'nameEn' in patch
+        ? sanitizeStr(patch.nameEn || '', 100)
+        : existing.nameEn || '';
+    const cleanKeywords =
+      'searchKeywords' in patch
+        ? sanitizeStr(patch.searchKeywords || '', 300)
+        : existing.searchKeywords || '';
+    const cleanNote =
+      'landmarkNote' in patch
+        ? sanitizeStr(patch.landmarkNote || '', 160)
+        : existing.landmarkNote || '';
+    const hasLat =
+      typeof patch.lat === 'number' &&
+      Number.isFinite(patch.lat) &&
+      patch.lat >= -90 &&
+      patch.lat <= 90;
+    const hasLng =
+      typeof patch.lng === 'number' &&
+      Number.isFinite(patch.lng) &&
+      patch.lng >= -180 &&
+      patch.lng <= 180;
+    const nextLat = 'lat' in patch ? (hasLat ? Number(patch.lat!.toFixed(6)) : undefined) : existing.lat;
+    const nextLng = 'lng' in patch ? (hasLng ? Number(patch.lng!.toFixed(6)) : undefined) : existing.lng;
+    const cleanUpazila =
+      ('upazila' in patch && patch.upazila !== undefined
+        ? sanitizeStr(patch.upazila, 64)
+        : existing.upazila) || 'নড়াইল সদর';
+    const cleanDistrict =
+      ('district' in patch && patch.district !== undefined
+        ? sanitizeStr(patch.district, 64)
+        : existing.district) || 'নড়াইল';
+
+    const updated: CustomLocation = {
+      id: existing.id,
+      nameBn: cleanNameBn,
+      ...(cleanNameEn ? { nameEn: cleanNameEn } : {}),
+      ...(cleanKeywords ? { searchKeywords: cleanKeywords } : {}),
+      upazila: cleanUpazila,
+      district: cleanDistrict,
+      ...(nextLat !== undefined && nextLng !== undefined ? { lat: nextLat, lng: nextLng } : {}),
+      ...(cleanNote ? { landmarkNote: cleanNote } : {}),
+      active: patch.active !== undefined ? Boolean(patch.active) : existing.active,
+      createdAt: existing.createdAt,
+      updatedAt: now,
+    };
+
+    const next = prevLocations.map((l) => (l.id === id ? updated : l));
+    commitLocations(next);
+
+    if (connectionMode === 'firestore' && db) {
+      const locRef = doc(db, 'locations', id);
+      try {
+        await setDoc(locRef, updated);
+      } catch (err) {
+        try {
+          const remoteSnap = await getDoc(locRef);
+          if (remoteSnap.exists()) {
+            const remoteData = remoteSnap.data() as CustomLocation;
+            const syncedCreatedAt =
+              typeof remoteData.createdAt === 'number' && remoteData.createdAt > 0
+                ? remoteData.createdAt
+                : updated.createdAt;
+            const syncedUpdated: CustomLocation = {
+              ...updated,
+              createdAt: syncedCreatedAt,
+              updatedAt: Math.max(Date.now(), syncedCreatedAt),
+            };
+            await setDoc(locRef, syncedUpdated);
+            const syncedList = locationsRef.current.map((l) => (l.id === id ? syncedUpdated : l));
+            commitLocations(syncedList);
+            return;
+          }
+        } catch {
+          // fall through
+        }
+        commitLocations(prevLocations);
+        handleFirestoreError(err, OperationType.UPDATE, `locations/${id}`);
+      }
+    }
+  }
+
+  async function deleteLocation(id: string, adminToken?: string | null) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া লোকেশন মুছে ফেলা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const prevLocations = locationsRef.current;
+    const next = prevLocations.filter((l) => l.id !== id);
+    commitLocations(next);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await deleteDoc(doc(db, 'locations', id));
+      } catch (err) {
+        commitLocations(prevLocations);
+        handleFirestoreError(err, OperationType.DELETE, `locations/${id}`);
+      }
+    }
+  }
+
+  async function recordCommissionPayment(
+    input: {
+      driver: Driver;
+      amount: number;
+      method: PaymentMethod;
+      note?: string;
+    },
+    adminToken?: string | null
+  ) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া কমিশন পেমেন্ট রেকর্ড করা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const numericAmt = Number(input.amount);
+    const cleanAmt = Math.round(numericAmt);
+    if (!Number.isFinite(numericAmt) || !Number.isFinite(cleanAmt) || cleanAmt <= 0 || cleanAmt > 500000) {
+      throw new Error('সঠিক কমিশন পেমেন্টের পরিমাণ লিখুন (৳১ - ৳৫,০০,০০০)।');
+    }
+    const prevPayments = commissionPaymentsRef.current;
+    const now = Date.now();
+    const cleanNote = sanitizeStr(input.note || '', 160);
+    const payment: CommissionPayment = {
+      id: generateSafeId('cpay'),
+      driverId: input.driver.id,
+      driverName: sanitizeStr(input.driver.name, 100),
+      driverPhone: sanitizeStr(input.driver.phone, 32),
+      amount: cleanAmt,
+      method: input.method,
+      ...(cleanNote ? { note: cleanNote } : {}),
+      paidAt: now,
+      createdAt: now,
+    };
+
+    const next = [payment, ...prevPayments];
+    commitCommissionPayments(next);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await setDoc(doc(db, 'commission_payments', payment.id), payment);
+      } catch (err) {
+        commitCommissionPayments(prevPayments);
+        handleFirestoreError(err, OperationType.CREATE, `commission_payments/${payment.id}`);
+      }
+    }
+    return payment;
+  }
+
+  async function resetDemoData(adminToken?: string | null) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া ডেমো ডাটা রিসেট করা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    commitUsers(DEFAULT_USERS);
+    commitDrivers(DEFAULT_DRIVERS);
+    commitFaresZones(DEFAULT_FARES_ZONES);
+    commitRides(DEFAULT_RIDES);
+    commitWalletTopUps([]);
+    commitLocations(DEFAULT_CUSTOM_LOCATIONS);
+    commitCommissionPayments(DEFAULT_COMMISSION_PAYMENTS);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await Promise.all([
+          ...DEFAULT_USERS.map((u) => setDoc(doc(db!, 'users', u.id), u)),
+          ...DEFAULT_DRIVERS.map((d) => setDoc(doc(db!, 'drivers', d.id), d)),
+          ...DEFAULT_CUSTOM_LOCATIONS.map((loc) => setDoc(doc(db!, 'locations', loc.id), loc)),
+          ...DEFAULT_COMMISSION_PAYMENTS.map((cp) =>
+            setDoc(doc(db!, 'commission_payments', cp.id), cp)
+          ),
+          setDoc(doc(db, 'fares_zones', DEFAULT_FARES_ZONES.id), {
+            ...DEFAULT_FARES_ZONES,
+            updatedAt: Date.now(),
+          }),
+        ]);
+      } catch (err) {
+        console.warn('Reset sync warning:', err);
       }
     }
   }
@@ -1561,16 +2432,26 @@ export function useGotiRideStore() {
     commissionPayments,
     connectionMode,
     connectionNote,
+    syncSeedToFirestore,
     createUser,
     updateUser,
+    deleteUser,
     createDriver,
     updateDriver,
+    deleteDriver,
+    saveFaresZones,
+    reviewWalletTopUp,
+    createLocation,
+    updateLocation,
+    deleteLocation,
+    recordCommissionPayment,
     createRide,
     acceptRide,
     updateRideStatus,
     submitWalletTopUp,
     submitRideRating,
     sendRideMessage,
+    resetDemoData,
   };
 }
 
