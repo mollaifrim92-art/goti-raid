@@ -511,9 +511,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         : drivers.find((d) => d.id === recoveryTargetId)
       : null;
 
-  const demoPassenger =
-    users.find((u) => u.id === 'usr_rahul' && u.status === 'active') ||
-    users.find((u) => u.status === 'active');
   const approvedDrivers = drivers.filter((d) => d.status === 'approved');
 
   return (
@@ -1372,49 +1369,37 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </form>
         )}
 
-        {/* Quick Demo Access in Login Mode */}
-        {mode === 'login' && (
+        {/* Quick Demo Rider Access in Login Mode */}
+        {mode === 'login' && role === 'driver' && approvedDrivers.length > 0 && (
           <div className="pt-3 border-t border-slate-100 space-y-2">
-            {role === 'passenger' && demoPassenger && (
-              <button
-                type="button"
-                onClick={() => onAuthenticated('passenger', demoPassenger.id)}
-                className="w-full h-10 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-xs transition-colors cursor-pointer"
-              >
-                ডেমো যাত্রী লগইন · Demo ({demoPassenger.phone})
-              </button>
-            )}
-
-            {role === 'driver' && approvedDrivers.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-500">
-                  দ্রুত ডেমো রাইডার লগইন · Quick Demo Riders
-                </div>
-                <div className="grid grid-cols-1 gap-1.5">
-                  {approvedDrivers.slice(0, 5).map((drv) => (
-                    <button
-                      key={drv.id}
-                      type="button"
-                      onClick={() => onAuthenticated('driver', drv.id)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/50 flex items-center justify-between text-left transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <VehicleIcon
-                          type={drv.vehicleType}
-                          className="w-6 h-4 text-emerald-700 shrink-0"
-                        />
-                        <span className="text-xs font-semibold text-slate-800 truncate">
-                          {drv.name} · {drv.vehicleType}
-                        </span>
-                      </div>
-                      <span className="text-[11px] font-mono-nums text-emerald-700 font-semibold shrink-0">
-                        {drv.phone}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-500">
+                দ্রুত ডেমো রাইডার লগইন · Quick Demo Riders
               </div>
-            )}
+              <div className="grid grid-cols-1 gap-1.5">
+                {approvedDrivers.slice(0, 5).map((drv) => (
+                  <button
+                    key={drv.id}
+                    type="button"
+                    onClick={() => onAuthenticated('driver', drv.id)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/50 flex items-center justify-between text-left transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <VehicleIcon
+                        type={drv.vehicleType}
+                        className="w-6 h-4 text-emerald-700 shrink-0"
+                      />
+                      <span className="text-xs font-semibold text-slate-800 truncate">
+                        {drv.name} · {drv.vehicleType}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono-nums text-emerald-700 font-semibold shrink-0">
+                      {drv.phone}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
       </div>
