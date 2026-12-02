@@ -1,0 +1,535 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStaffEmail(emailId) {
+      return emailId is string
+        && emailId.size() >= 5
+        && emailId.size() <= 128
+        && emailId == emailId.lower()
+        && emailId.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerBoss() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'mollaifrim92@gmail.com';
+    }
+
+    function isActiveStaffDoc() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower())).data.status == 'active';
+    }
+
+    function isBoss() {
+      return isOwnerBoss()
+        || (
+          isActiveStaffDoc()
+          && get(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower())).data.role == 'boss'
+        );
+    }
+
+    function isAdmin() {
+      return isOwnerBoss()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || isActiveStaffDoc();
+    }
+
+    function isValidVehicleType(v) {
+      return v in ['ভ্যান', 'ইজিবাইক', 'মটরবাইক', 'প্রাইভেট কার', 'এ্যাম্বুলেন্স'];
+    }
+
+    // Validation Blueprint: Office Boss & Staff Account
+    function isValidStaffAccount(data, staffEmail) {
+      return data.keys().hasAll(['id', 'email', 'name', 'designation', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'email', 'name', 'designation', 'phone',
+          'role', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == staffEmail
+        && data.email == staffEmail
+        && isValidStaffEmail(staffEmail)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 80
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && data.role in ['boss', 'staff']
+        && data.status in ['active', 'disabled']
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Passenger User
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'password', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'phone', 'password',
+          'securityQuestion', 'recoveryPinHash',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 32
+        && data.password is string && data.password.size() >= 1 && data.password.size() <= 128
+        && (!('securityQuestion' in data) || (data.securityQuestion is string && data.securityQuestion.size() <= 160))
+        && (!('recoveryPinHash' in data) || (data.recoveryPinHash is string && data.recoveryPinHash.size() <= 128))
+        && data.status in ['active', 'blocked']
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Driver / Rider
+    function isValidDriver(data, driverId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'password', 'vehicleType', 'vehicleNumber', 'status', 'isOnline', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'phone', 'password',
+          'securityQuestion', 'recoveryPinHash',
+          'vehicleType', 'vehicleNumber',
+          'nidNumber', 'serviceArea', 'adminNote',
+          'vehicleModel', 'licenseNumber', 'seatCapacity',
+          'ambulanceCategory', 'hospitalName', 'emergencyContactPhone',
+          'status', 'isOnline',
+          'walletBalance', 'totalCommissionPaid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == driverId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 32
+        && data.password is string && data.password.size() >= 1 && data.password.size() <= 128
+        && (!('securityQuestion' in data) || (data.securityQuestion is string && data.securityQuestion.size() <= 160))
+        && (!('recoveryPinHash' in data) || (data.recoveryPinHash is string && data.recoveryPinHash.size() <= 128))
+        && isValidVehicleType(data.vehicleType)
+        && data.vehicleNumber is string && data.vehicleNumber.size() <= 64
+        && (!('nidNumber' in data) || (data.nidNumber is string && data.nidNumber.size() <= 32))
+        && (!('serviceArea' in data) || (data.serviceArea is string && data.serviceArea.size() <= 64))
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 200))
+        && (!('vehicleModel' in data) || (data.vehicleModel is string && data.vehicleModel.size() <= 100))
+        && (!('licenseNumber' in data) || (data.licenseNumber is string && data.licenseNumber.size() <= 64))
+        && (!('seatCapacity' in data) || (data.seatCapacity is string && data.seatCapacity.size() <= 32))
+        && (!('ambulanceCategory' in data) || (data.ambulanceCategory is string && data.ambulanceCategory.size() <= 64))
+        && (!('hospitalName' in data) || (data.hospitalName is string && data.hospitalName.size() <= 120))
+        && (!('emergencyContactPhone' in data) || (data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 32))
+        && data.status in ['approved', 'suspended', 'blocked', 'pending']
+        && data.isOnline is bool
+        && (!data.isOnline || data.status == 'approved')
+        && (!('walletBalance' in data) || (data.walletBalance is number && data.walletBalance >= -100000 && data.walletBalance <= 1000000))
+        && (!('totalCommissionPaid' in data) || (data.totalCommissionPaid is number && data.totalCommissionPaid >= 0 && data.totalCommissionPaid <= 1000000))
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Fares, Zones & Commission Config
+    function isValidFaresZones(data, configId) {
+      return data.keys().hasAll(['id', 'zones', 'fares', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'zones', 'fares',
+          'fareRoundingStep', 'globalAdjustmentPercent', 'nightPeakEnabled', 'nightPeakCharge',
+          'commissionRate', 'commissionMode', 'fixedCommissionAmount',
+          'minWalletThreshold',
+          'adminBkashNumber', 'adminNagadNumber',
+          'requireRiderApproval',
+          'updatedAt'
+        ])
+        && data.id == configId
+        && data.zones is list && data.zones.size() >= 1 && data.zones.size() <= 100
+        && data.zones[0] is map
+        && data.fares is list && data.fares.size() == 5
+        && data.fares[0] is map
+        && (!('fareRoundingStep' in data) || data.fareRoundingStep in [1, 5, 10])
+        && (!('globalAdjustmentPercent' in data) || (data.globalAdjustmentPercent is number && data.globalAdjustmentPercent >= -50 && data.globalAdjustmentPercent <= 200))
+        && (!('nightPeakEnabled' in data) || data.nightPeakEnabled is bool)
+        && (!('nightPeakCharge' in data) || (data.nightPeakCharge is number && data.nightPeakCharge >= 0 && data.nightPeakCharge <= 2000))
+        && (!('commissionRate' in data) || (data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 50))
+        && (!('commissionMode' in data) || data.commissionMode in ['percent', 'fixed'])
+        && (!('fixedCommissionAmount' in data) || (data.fixedCommissionAmount is number && data.fixedCommissionAmount >= 0 && data.fixedCommissionAmount <= 5000))
+        && (!('minWalletThreshold' in data) || (data.minWalletThreshold is number && data.minWalletThreshold >= -10000 && data.minWalletThreshold <= 5000))
+        && (!('adminBkashNumber' in data) || (data.adminBkashNumber is string && data.adminBkashNumber.size() <= 32))
+        && (!('adminNagadNumber' in data) || (data.adminNagadNumber is string && data.adminNagadNumber.size() <= 32))
+        && (!('requireRiderApproval' in data) || data.requireRiderApproval is bool)
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    // Validation Blueprint: Ride
+    function isValidRide(data, rideId) {
+      return data.keys().hasAll([
+          'id', 'passengerId', 'passengerName', 'passengerPhone',
+          'zone', 'pickup', 'dropoff', 'distanceKm',
+          'vehicleType', 'fare', 'paymentMethod', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'passengerId', 'passengerName', 'passengerPhone',
+          'driverId', 'driverName', 'driverPhone', 'driverVehicleNumber',
+          'zone', 'pickup', 'dropoff',
+          'pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng',
+          'distanceKm',
+          'vehicleType', 'fare',
+          'commissionRate', 'commissionMode', 'commissionAmount', 'commissionDeducted',
+          'paymentMethod', 'transactionId',
+          'isEmergency',
+          'ratingByPassenger', 'ratingNoteByPassenger',
+          'ratingByDriver', 'ratingNoteByDriver',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id == rideId
+        && isValidId(data.passengerId)
+        && data.passengerName is string && data.passengerName.size() >= 1 && data.passengerName.size() <= 100
+        && data.passengerPhone is string && data.passengerPhone.size() >= 3 && data.passengerPhone.size() <= 32
+        && (!('driverId' in data) || data.driverId == '' || isValidId(data.driverId))
+        && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 100))
+        && (!('driverPhone' in data) || (data.driverPhone is string && data.driverPhone.size() <= 32))
+        && (!('driverVehicleNumber' in data) || (data.driverVehicleNumber is string && data.driverVehicleNumber.size() <= 64))
+        && data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 64
+        && data.pickup is string && data.pickup.size() >= 1 && data.pickup.size() <= 120
+        && data.dropoff is string && data.dropoff.size() >= 1 && data.dropoff.size() <= 120
+        && (!('pickupLat' in data) || (data.pickupLat is number && data.pickupLat >= -90 && data.pickupLat <= 90))
+        && (!('pickupLng' in data) || (data.pickupLng is number && data.pickupLng >= -180 && data.pickupLng <= 180))
+        && (!('dropoffLat' in data) || (data.dropoffLat is number && data.dropoffLat >= -90 && data.dropoffLat <= 90))
+        && (!('dropoffLng' in data) || (data.dropoffLng is number && data.dropoffLng >= -180 && data.dropoffLng <= 180))
+        && data.distanceKm is number && data.distanceKm > 0 && data.distanceKm <= 1000
+        && isValidVehicleType(data.vehicleType)
+        && data.fare is number && data.fare >= 0 && data.fare <= 100000
+        && (!('commissionRate' in data) || (data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 50))
+        && (!('commissionMode' in data) || data.commissionMode in ['percent', 'fixed'])
+        && (!('commissionAmount' in data) || (data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= data.fare && data.commissionAmount <= 100000))
+        && (!('commissionDeducted' in data) || data.commissionDeducted is bool)
+        && data.paymentMethod in ['Cash', 'bKash', 'Nagad']
+        && (!('transactionId' in data) || (data.transactionId is string && data.transactionId.size() <= 64))
+        && (!('isEmergency' in data) || data.isEmergency is bool)
+        && (!('ratingByPassenger' in data) || (data.ratingByPassenger is number && data.ratingByPassenger >= 1 && data.ratingByPassenger <= 5))
+        && (!('ratingNoteByPassenger' in data) || (data.ratingNoteByPassenger is string && data.ratingNoteByPassenger.size() <= 200))
+        && (!('ratingByDriver' in data) || (data.ratingByDriver is number && data.ratingByDriver >= 1 && data.ratingByDriver <= 5))
+        && (!('ratingNoteByDriver' in data) || (data.ratingNoteByDriver is string && data.ratingNoteByDriver.size() <= 200))
+        && data.status in ['searching', 'accepted', 'arrived', 'on_trip', 'completed', 'cancelled']
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Rider Wallet Top-Up Request
+    function isValidWalletTopUp(data, topupId) {
+      return data.keys().hasAll([
+          'id', 'driverId', 'driverName', 'driverPhone',
+          'method', 'amount', 'transactionId', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'driverId', 'driverName', 'driverPhone',
+          'method', 'amount', 'transactionId', 'senderPhone',
+          'status', 'adminNote', 'createdAt', 'updatedAt', 'reviewedAt'
+        ])
+        && data.id == topupId
+        && isValidId(data.driverId)
+        && data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 100
+        && data.driverPhone is string && data.driverPhone.size() >= 3 && data.driverPhone.size() <= 32
+        && data.method in ['bKash', 'Nagad']
+        && data.amount is number && data.amount >= 10 && data.amount <= 100000
+        && data.transactionId is string && data.transactionId.size() >= 3 && data.transactionId.size() <= 64
+        && (!('senderPhone' in data) || (data.senderPhone is string && data.senderPhone.size() <= 32))
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 200))
+        && (!('reviewedAt' in data) || (data.reviewedAt is number && data.reviewedAt >= data.createdAt))
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Ride Quick Chat Message
+    function isValidRideMessage(data, rideId, messageId) {
+      return data.keys().hasAll(['id', 'rideId', 'senderRole', 'senderId', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'rideId', 'senderRole', 'senderId', 'senderName', 'text', 'createdAt'])
+        && data.id == messageId
+        && data.rideId == rideId
+        && data.senderRole in ['passenger', 'driver']
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 300
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    // Validation Blueprint: Admin-Managed Custom Location
+    function isValidCustomLocation(data, locationId) {
+      return data.keys().hasAll(['id', 'nameBn', 'upazila', 'district', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'nameBn', 'nameEn', 'searchKeywords', 'upazila', 'district',
+          'lat', 'lng', 'landmarkNote', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.id == locationId
+        && data.nameBn is string && data.nameBn.size() >= 2 && data.nameBn.size() <= 100
+        && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 100))
+        && (!('searchKeywords' in data) || (data.searchKeywords is string && data.searchKeywords.size() <= 300))
+        && data.upazila is string && data.upazila.size() >= 1 && data.upazila.size() <= 64
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 64
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && (!('landmarkNote' in data) || (data.landmarkNote is string && data.landmarkNote.size() <= 160))
+        && data.active is bool
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    // Validation Blueprint: Rider Commission Payment Record
+    function isValidCommissionPayment(data, paymentId) {
+      return data.keys().hasAll(['id', 'driverId', 'driverName', 'driverPhone', 'amount', 'method', 'paidAt', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'driverId', 'driverName', 'driverPhone',
+          'amount', 'method', 'note', 'paidAt', 'createdAt'
+        ])
+        && data.id == paymentId
+        && isValidId(data.driverId)
+        && data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 100
+        && data.driverPhone is string && data.driverPhone.size() >= 3 && data.driverPhone.size() <= 32
+        && data.amount is number && data.amount >= 1 && data.amount <= 500000
+        && data.method in ['Cash', 'bKash', 'Nagad']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 160))
+        && data.paidAt is number && data.paidAt > 0
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    // Connection healthcheck document
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+    }
+
+    // Legacy Admin registry (Verified Admin App Accounts only)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+    }
+
+    // Office Boss & Staff Access Registry (Only Boss manages; Staff reads own record)
+    match /staff_accounts/{staffEmail} {
+      allow get: if isValidStaffEmail(staffEmail) && (
+        isBoss() ||
+        (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email.lower() == staffEmail)
+      );
+      allow list: if isOwnerBoss() && resource.data.createdAt > 0;
+      allow create: if isValidStaffEmail(staffEmail)
+        && isBoss()
+        && isValidStaffAccount(incoming(), staffEmail);
+      allow update: if isValidStaffEmail(staffEmail)
+        && isBoss()
+        && isValidStaffAccount(incoming(), staffEmail)
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidStaffEmail(staffEmail)
+        && isBoss()
+        && staffEmail != 'mollaifrim92@gmail.com';
+    }
+
+    // Collection: users (Passengers)
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && (isAdmin() || incoming().status == 'active');
+      allow update: if isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['password', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'password', 'securityQuestion', 'recoveryPinHash', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Collection: drivers (Riders)
+    match /drivers/{driverId} {
+      allow get: if isValidId(driverId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(driverId)
+        && isValidDriver(incoming(), driverId)
+        && (
+          isAdmin() || (
+            (
+              incoming().status == 'pending' ||
+              (
+                incoming().status == 'approved' &&
+                exists(/databases/$(database)/documents/fares_zones/default) &&
+                get(/databases/$(database)/documents/fares_zones/default).data.requireRiderApproval == false
+              )
+            ) &&
+            incoming().isOnline == false &&
+            (!('walletBalance' in incoming()) || incoming().walletBalance == 0) &&
+            (!('totalCommissionPaid' in incoming()) || incoming().totalCommissionPaid == 0) &&
+            !('adminNote' in incoming())
+          )
+        );
+      allow update: if isValidId(driverId)
+        && isValidDriver(incoming(), driverId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (existing().status == 'approved' && incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'updatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['password', 'updatedAt']) ||
+          (
+            existing().status == 'approved' &&
+            (!('walletBalance' in existing()) || incoming().walletBalance <= existing().walletBalance) &&
+            (!('totalCommissionPaid' in existing()) || incoming().totalCommissionPaid >= existing().totalCommissionPaid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'totalCommissionPaid', 'isOnline', 'updatedAt'])
+          ) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'password', 'securityQuestion', 'recoveryPinHash',
+            'vehicleType', 'vehicleNumber', 'nidNumber', 'serviceArea',
+            'vehicleModel', 'licenseNumber',
+            'seatCapacity', 'ambulanceCategory', 'hospitalName', 'emergencyContactPhone',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(driverId) && isAdmin();
+    }
+
+    // Collection: fares_zones (Admin-Only Write RBAC)
+    match /fares_zones/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if resource.data.updatedAt > 0;
+      allow create: if isValidId(configId) && isAdmin() && isValidFaresZones(incoming(), configId);
+      allow update: if isValidId(configId)
+        && isAdmin()
+        && isValidFaresZones(incoming(), configId)
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'zones', 'fares',
+          'fareRoundingStep', 'globalAdjustmentPercent', 'nightPeakEnabled', 'nightPeakCharge',
+          'commissionRate', 'commissionMode', 'fixedCommissionAmount',
+          'minWalletThreshold',
+          'adminBkashNumber', 'adminNagadNumber',
+          'requireRiderApproval',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Collection: rides
+    match /rides/{rideId} {
+      allow get: if isValidId(rideId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(rideId)
+        && isValidRide(incoming(), rideId)
+        && incoming().status == 'searching'
+        && (!('driverId' in incoming()) || incoming().driverId == '')
+        && (!('commissionAmount' in incoming()))
+        && (!('commissionDeducted' in incoming()) || incoming().commissionDeducted == false);
+      allow update: if isValidId(rideId)
+        && isValidRide(incoming(), rideId)
+        && incoming().id == existing().id
+        && incoming().passengerId == existing().passengerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            !(existing().status in ['completed', 'cancelled']) && (
+              (existing().status == 'searching' && incoming().status == 'accepted'
+                && incoming().driverId is string && isValidId(incoming().driverId)
+                && incoming().driverName is string && incoming().driverName.size() >= 1
+                && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'driverPhone', 'driverVehicleNumber', 'status', 'updatedAt'])) ||
+              (existing().status == 'accepted' && incoming().status == 'arrived'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              (existing().status == 'arrived' && incoming().status == 'on_trip'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              (existing().status == 'on_trip' && incoming().status == 'completed'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'commissionRate', 'commissionMode', 'commissionAmount', 'commissionDeducted', 'updatedAt'])) ||
+              (existing().status in ['searching', 'accepted', 'arrived'] && incoming().status == 'cancelled'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            )
+          ) ||
+          (
+            existing().status == 'completed' && incoming().status == 'completed' && (
+              (!('ratingByPassenger' in existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly(['ratingByPassenger', 'ratingNoteByPassenger', 'updatedAt'])) ||
+              (!('ratingByDriver' in existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly(['ratingByDriver', 'ratingNoteByDriver', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isValidId(rideId) && isAdmin();
+
+      // Subcollection: Quick chat messages during active rides (Master Gate parent check)
+      match /messages/{messageId} {
+        allow get: if isValidId(rideId) && isValidId(messageId);
+        allow list: if resource.data.createdAt > 0 && resource.data.rideId == rideId;
+        allow create: if isValidId(rideId)
+          && isValidId(messageId)
+          && isValidRideMessage(incoming(), rideId, messageId)
+          && exists(/databases/$(database)/documents/rides/$(rideId))
+          && get(/databases/$(database)/documents/rides/$(rideId)).data.status in ['accepted', 'arrived', 'on_trip'];
+        allow update: if false;
+        allow delete: if isValidId(rideId) && isValidId(messageId) && isAdmin();
+      }
+    }
+
+    // Collection: wallet_topups (Rider submits pending; ONLY Admin approves/rejects/deletes)
+    match /wallet_topups/{topupId} {
+      allow get: if isValidId(topupId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(topupId)
+        && isValidWalletTopUp(incoming(), topupId)
+        && incoming().status == 'pending'
+        && exists(/databases/$(database)/documents/drivers/$(incoming().driverId));
+      allow update: if isValidId(topupId)
+        && isAdmin()
+        && isValidWalletTopUp(incoming(), topupId)
+        && incoming().id == existing().id
+        && incoming().driverId == existing().driverId
+        && incoming().amount == existing().amount
+        && incoming().createdAt == existing().createdAt
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedAt', 'updatedAt']);
+      allow delete: if isValidId(topupId) && isAdmin();
+    }
+
+    // Collection: locations (Admin-Only Write RBAC)
+    match /locations/{locationId} {
+      allow get: if isValidId(locationId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(locationId) && isAdmin() && isValidCustomLocation(incoming(), locationId);
+      allow update: if isValidId(locationId)
+        && isAdmin()
+        && isValidCustomLocation(incoming(), locationId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(locationId) && isAdmin();
+    }
+
+    // Collection: commission_payments (Admin-Only Write RBAC)
+    match /commission_payments/{paymentId} {
+      allow get: if isValidId(paymentId);
+      allow list: if resource.data.createdAt > 0;
+      allow create: if isValidId(paymentId)
+        && isAdmin()
+        && isValidCommissionPayment(incoming(), paymentId)
+        && exists(/databases/$(database)/documents/drivers/$(incoming().driverId));
+      allow update: if false;
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+  }
+}

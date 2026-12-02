@@ -1,0 +1,254 @@
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import fs from 'fs';
+import path from 'path';
+import {defineConfig, Plugin} from 'vite';
+import {VitePWA} from 'vite-plugin-pwa';
+
+type AppBuildTarget = 'all' | 'user' | 'admin';
+
+function resolveBuildTarget(): AppBuildTarget {
+  const raw = (process.env.VITE_APP_TARGET || 'all').trim().toLowerCase();
+  if (raw === 'user' || raw === 'admin') {
+    return raw;
+  }
+  return 'all';
+}
+
+function officeAdminRewritePlugin(target: AppBuildTarget): Plugin | null {
+  if (target === 'user') {
+    return null;
+  }
+
+  const rewriteMiddleware = (
+    req: {url?: string},
+    _res: unknown,
+    next: () => void
+  ) => {
+    const rawUrl = req.url || '';
+    const [pathname, search] = rawUrl.split('?');
+    if (
+      pathname === '/office-admin' ||
+      pathname === '/office-admin/' ||
+      pathname === '/office-admin/index.html'
+    ) {
+      req.url = '/office-admin.html' + (search ? `?${search}` : '');
+    }
+    next();
+  };
+
+  return {
+    name: 'office-admin-rewrite',
+    configureServer(server) {
+      server.middlewares.use(rewriteMiddleware);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(rewriteMiddleware);
+    },
+  };
+}
+
+export default defineConfig(() => {
+  const target = resolveBuildTarget();
+  const isAdminOnly = target === 'admin';
+  const isUserOnly = target === 'user';
+
+  const rollupInput: Record<string, string> = isUserOnly
+    ? {
+        main: path.resolve(__dirname, 'index.html'),
+      }
+    : isAdminOnly
+      ? {
+          officeAdmin: path.resolve(__dirname, 'office-admin.html'),
+        }
+      : {
+          main: path.resolve(__dirname, 'index.html'),
+          officeAdmin: path.resolve(__dirname, 'office-admin.html'),
+        };
+
+  const pwaManifest = isAdminOnly
+    ? {
+        id: '/',
+        name: 'গতি রাইড · অফিস অ্যাডমিন',
+        short_name: 'গতি রাইড',
+        description: 'গতি রাইড অফিস কন্ট্রোল প্যানেল।',
+        theme_color: '#0b5e43',
+        background_color: '#0b5e43',
+        display: 'standalone' as const,
+        start_url: '/',
+        scope: '/',
+        icons: [
+          {src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any'},
+          {src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable'},
+        ],
+      }
+    : {
+        id: '/',
+        name: 'গতি রাইড',
+        short_name: 'গতি রাইড',
+        description: 'গতি রাইড — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
+        theme_color: '#0b5e43',
+        background_color: '#0b5e43',
+        display: 'standalone' as const,
+        start_url: '/',
+        scope: '/',
+        icons: [
+          {src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any'},
+          {src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable'},
+        ],
+      };
+
+  const navigateFallbackDenylist = isUserOnly
+    ? [/^\/api\//, /^\/_redirects$/, /^\/downloads\//, /\.zip$/i]
+    : [
+        /^\/api\//,
+        /^\/_redirects$/,
+        /^\/downloads\//,
+        /\.zip$/i,
+        /^\/office-admin/,
+        /^\/office-admin\.html$/,
+        /^\/office-admin-manifest\.json$/,
+      ];
+
+  const includeAssets = isUserOnly
+    ? ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png']
+    : ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'office-admin-manifest.json'];
+
+  const adminRewrite = officeAdminRewritePlugin(target);
+
+  return {
+    base: '/',
+    build: {
+      rollupOptions: {
+        input: rollupInput,
+      },
+    },
+    plugins: [
+      ...(adminRewrite ? [adminRewrite] : []),
+      react(),
+      tailwindcss(),
+      VitePWA({
+        registerType: 'autoUpdate',
+        manifestFilename: 'manifest.json',
+        includeAssets,
+        manifest: pwaManifest,
+        workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist,
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          runtimeCaching: [
+            {
+              urlPattern: /^\/downloads\/.*\.zip$/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'gstatic-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+          ],
+        },
+        devOptions: {
+          enabled: false,
+          type: 'module',
+        },
+      }),
+      {
+        name: 'copy-unbundled-src-assets',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          if (!fs.existsSync(distDir)) {
+            return;
+          }
+
+          if (isUserOnly || process.env.SKIP_DIST_DOWNLOADS === 'true') {
+            const distDownloads = path.resolve(distDir, 'downloads');
+            if (fs.existsSync(distDownloads)) {
+              fs.rmSync(distDownloads, {recursive: true, force: true});
+            }
+          }
+
+          if (!isAdminOnly) {
+            const srcAssets = path.resolve(__dirname, 'src/assets');
+            const distAssets = path.resolve(distDir, 'src/assets');
+            if (fs.existsSync(srcAssets)) {
+              fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            }
+          }
+
+          if (isUserOnly) {
+            const extraAdminManifest = path.resolve(distDir, 'office-admin-manifest.json');
+            if (fs.existsSync(extraAdminManifest)) {
+              fs.rmSync(extraAdminManifest, {force: true});
+            }
+            fs.writeFileSync(path.resolve(distDir, '_redirects'), '/* /index.html 200\n');
+            return;
+          }
+
+          const builtAdminHtml = path.resolve(distDir, 'office-admin.html');
+          if (fs.existsSync(builtAdminHtml)) {
+            if (isAdminOnly) {
+              // Promote office-admin.html as root index.html for standalone Admin deploys
+              fs.copyFileSync(builtAdminHtml, path.resolve(distDir, 'index.html'));
+              fs.writeFileSync(
+                path.resolve(distDir, '_redirects'),
+                '/office-admin /index.html 200\n/office-admin/ /index.html 200\n/* /index.html 200\n'
+              );
+            }
+            const dirAdmin = path.resolve(distDir, 'office-admin');
+            fs.mkdirSync(dirAdmin, {recursive: true});
+            fs.copyFileSync(builtAdminHtml, path.resolve(dirAdmin, 'index.html'));
+          }
+        },
+      },
+    ],
+    resolve: {
+      alias: {
+        '@': path.resolve(__dirname, '.'),
+      },
+    },
+    server: {
+      allowedHosts: true as const,
+      // HMR is disabled in AI Studio via DISABLE_HMR env var.
+      // Do not modify—file watching is disabled to prevent flickering during agent edits.
+      hmr: process.env.DISABLE_HMR !== 'true',
+      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
+      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
+  };
+});

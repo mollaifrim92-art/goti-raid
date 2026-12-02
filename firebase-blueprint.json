@@ -1,0 +1,664 @@
+{
+  "entities": {
+    "User": {
+      "title": "Passenger User",
+      "description": "A registered passenger account managed by Admin or self-signup, with password and recovery PIN/question.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "password": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "securityQuestion": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "recoveryPinHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "blocked"]
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "name", "phone", "password", "status", "createdAt", "updatedAt"]
+    },
+    "Driver": {
+      "title": "Driver / Rider",
+      "description": "A registered driver account with vehicle assignment, live online status, recovery PIN, and wallet balance.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "password": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "securityQuestion": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "recoveryPinHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "vehicleType": {
+          "type": "string",
+          "enum": ["ভ্যান", "ইজিবাইক", "মটরবাইক", "প্রাইভেট কার", "এ্যাম্বুলেন্স"]
+        },
+        "vehicleNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "nidNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "serviceArea": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "vehicleModel": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "licenseNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "seatCapacity": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "ambulanceCategory": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hospitalName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "emergencyContactPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["approved", "suspended", "blocked", "pending"]
+        },
+        "isOnline": {
+          "type": "boolean"
+        },
+        "walletBalance": {
+          "type": "number"
+        },
+        "totalCommissionPaid": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "phone",
+        "password",
+        "vehicleType",
+        "vehicleNumber",
+        "status",
+        "isOnline",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FaresZonesConfig": {
+      "title": "Fares, Zones & Commission Configuration",
+      "description": "Global vehicle fare rates, service zones, platform commission percentage, wallet threshold, and admin payment numbers.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zones": {
+          "type": "array",
+          "description": "Bounded list of service zones (max 100)."
+        },
+        "fares": {
+          "type": "array",
+          "description": "Fixed 5 vehicle fare configurations."
+        },
+        "fareRoundingStep": {
+          "type": "number"
+        },
+        "globalAdjustmentPercent": {
+          "type": "number"
+        },
+        "nightPeakEnabled": {
+          "type": "boolean"
+        },
+        "nightPeakCharge": {
+          "type": "number"
+        },
+        "commissionRate": {
+          "type": "number"
+        },
+        "commissionMode": {
+          "type": "string",
+          "enum": ["percent", "fixed"]
+        },
+        "fixedCommissionAmount": {
+          "type": "number"
+        },
+        "minWalletThreshold": {
+          "type": "number"
+        },
+        "adminBkashNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "adminNagadNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "requireRiderApproval": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "zones", "fares", "updatedAt"]
+    },
+    "Ride": {
+      "title": "Ride Trip",
+      "description": "A passenger ride request and its live lifecycle through driver acceptance, commission calculation, chat, and post-trip ratings.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passengerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passengerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "passengerPhone": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "driverId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "driverName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "driverPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "driverVehicleNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "zone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "pickup": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dropoff": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "pickupLat": {
+          "type": "number"
+        },
+        "pickupLng": {
+          "type": "number"
+        },
+        "dropoffLat": {
+          "type": "number"
+        },
+        "dropoffLng": {
+          "type": "number"
+        },
+        "distanceKm": {
+          "type": "number"
+        },
+        "vehicleType": {
+          "type": "string",
+          "enum": ["ভ্যান", "ইজিবাইক", "মটরবাইক", "প্রাইভেট কার", "এ্যাম্বুলেন্স"]
+        },
+        "fare": {
+          "type": "number"
+        },
+        "commissionRate": {
+          "type": "number"
+        },
+        "commissionMode": {
+          "type": "string",
+          "enum": ["percent", "fixed"]
+        },
+        "commissionAmount": {
+          "type": "number"
+        },
+        "commissionDeducted": {
+          "type": "boolean"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Cash", "bKash", "Nagad"]
+        },
+        "transactionId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "isEmergency": {
+          "type": "boolean"
+        },
+        "ratingByPassenger": {
+          "type": "number"
+        },
+        "ratingNoteByPassenger": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "ratingByDriver": {
+          "type": "number"
+        },
+        "ratingNoteByDriver": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["searching", "accepted", "arrived", "on_trip", "completed", "cancelled"]
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "passengerId",
+        "passengerName",
+        "passengerPhone",
+        "zone",
+        "pickup",
+        "dropoff",
+        "distanceKm",
+        "vehicleType",
+        "fare",
+        "paymentMethod",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WalletTopUpRequest": {
+      "title": "Rider Wallet Top-Up Request",
+      "description": "A rider bKash or Nagad wallet recharge submission awaiting Admin approval or rejection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driverId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driverName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "driverPhone": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "method": {
+          "type": "string",
+          "enum": ["bKash", "Nagad"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "transactionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "senderPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "reviewedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "driverId",
+        "driverName",
+        "driverPhone",
+        "method",
+        "amount",
+        "transactionId",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RideMessage": {
+      "title": "Ride Quick Chat Message",
+      "description": "Real-time message exchanged between passenger and rider during an accepted active trip.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rideId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["passenger", "driver"]
+        },
+        "senderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "rideId", "senderRole", "senderId", "senderName", "text", "createdAt"]
+    },
+    "CustomLocation": {
+      "title": "Admin Managed Custom Location",
+      "description": "An admin-managed local area, stand, or landmark synced live to passenger pickup/dropoff suggestions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nameBn": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "nameEn": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "searchKeywords": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "upazila": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "district": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "landmarkNote": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "nameBn", "upazila", "district", "active", "createdAt", "updatedAt"]
+    },
+    "CommissionPayment": {
+      "title": "Rider Commission Payment Record",
+      "description": "A recorded commission payment logged by Admin for a rider's payable commission balance.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driverId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driverName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "driverPhone": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "amount": {
+          "type": "number"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["Cash", "bKash", "Nagad"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "paidAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "driverId", "driverName", "driverPhone", "amount", "method", "paidAt", "createdAt"]
+    },
+    "StaffAccount": {
+      "title": "Office Boss & Staff Account",
+      "description": "Authorized Goti Ride office boss and staff accounts permitted to access the standalone Admin Panel and control operations.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "designation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "role": {
+          "type": "string",
+          "enum": ["boss", "staff"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"]
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "email", "name", "designation", "role", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Passenger accounts created and managed by Admin or self-signup."
+    },
+    "/drivers/{driverId}": {
+      "schema": { "$ref": "#/entities/Driver" },
+      "description": "Driver/rider accounts with vehicle details, approval/suspension status, wallet balance, and online status."
+    },
+    "/fares_zones/{configId}": {
+      "schema": { "$ref": "#/entities/FaresZonesConfig" },
+      "description": "Service zones, vehicle fare rates, commission settings, wallet threshold, and admin payment numbers."
+    },
+    "/rides/{rideId}": {
+      "schema": { "$ref": "#/entities/Ride" },
+      "description": "Real-time ride bookings, GPS coordinates, emergency priority flags, commission records, lifecycle status, and post-trip ratings."
+    },
+    "/rides/{rideId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RideMessage" },
+      "description": "Real-time quick chat messages during an active ride."
+    },
+    "/wallet_topups/{topupId}": {
+      "schema": { "$ref": "#/entities/WalletTopUpRequest" },
+      "description": "Rider wallet bKash and Nagad top-up requests for Admin review."
+    },
+    "/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/CustomLocation" },
+      "description": "Admin-managed local stands and areas synced live to passenger autocomplete search."
+    },
+    "/commission_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/CommissionPayment" },
+      "description": "Commission payment settlement logs recorded by Admin for each rider."
+    },
+    "/staff_accounts/{staffEmail}": {
+      "schema": { "$ref": "#/entities/StaffAccount" },
+      "description": "Office boss and staff accounts authorized for standalone Admin Panel RBAC."
+    }
+  }
+}
