@@ -502,6 +502,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [exportNotice, setExportNotice] = useState('');
   const [actionErrorBanner, setActionErrorBanner] = useState('');
   const [zipProgress, setZipProgress] = useState<{ percent: number; stage: string } | null>(null);
+  const [lastZipDownload, setLastZipDownload] = useState<{
+    filename: string;
+    url: string;
+    fileCount: number;
+  } | null>(null);
+  const [serverDownloadAvailable, setServerDownloadAvailable] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/download/health', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('application/json')) return;
+        const data = (await res.json()) as { ok?: boolean };
+        if (active && data?.ok) {
+          setServerDownloadAvailable(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (lastZipDownload?.url?.startsWith('blob:')) {
+        URL.revokeObjectURL(lastZipDownload.url);
+      }
+    };
+  }, [lastZipDownload]);
   const [confirmDialog, setConfirmDialog] = useState<{
     title: string;
     message: string;
@@ -2371,16 +2403,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (zipProgress) return;
     setZipProgress({ percent: 5, stage: 'যাত্রী ও রাইডার ZIP প্রস্তুত হচ্ছে...' });
     try {
-      const { fileCount, filename } = await generateAndDownloadUserRiderZip((percent, stage) => {
-        setZipProgress({ percent, stage });
-      });
+      const { fileCount, filename, downloadUrl } = await generateAndDownloadUserRiderZip(
+        (percent, stage) => {
+          setZipProgress({ percent, stage });
+        }
+      );
+      setLastZipDownload({ filename, url: downloadUrl, fileCount });
       showExportToast(
-        `${filename} ডাউনলোড হয়েছে (${fileCount} টি ফাইল · Extract করে বিল্ড ও পাবলিশ করুন)।`
+        `${filename} প্রস্তুত হয়েছে (${fileCount} টি ফাইল)। অটো ডাউনলোড না হলে নিচের লিংকে ক্লিক করুন।`
       );
     } catch (err) {
-      showExportToast(
-        err instanceof Error ? `ZIP তৈরি ব্যর্থ: ${err.message}` : 'যাত্রী ও রাইডার ZIP তৈরি করা যায়নি।'
-      );
+      if (serverDownloadAvailable) {
+        const directUrl = '/api/download/user-rider.zip';
+        setLastZipDownload({
+          filename: `goti-ride-user-rider-source-${dateStamp()}.zip`,
+          url: directUrl,
+          fileCount: 0,
+        });
+        showExportToast('সরাসরি সার্ভার ডাউনলোড লিংক প্রস্তুত হয়েছে—নিচের বাটনে ক্লিক করুন।');
+      } else {
+        showExportToast(
+          err instanceof Error ? `ZIP তৈরি ব্যর্থ: ${err.message}` : 'যাত্রী ও রাইডার ZIP তৈরি করা যায়নি।'
+        );
+      }
     } finally {
       setTimeout(() => setZipProgress(null), 1200);
     }
@@ -2391,7 +2436,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (zipProgress) return;
     setZipProgress({ percent: 5, stage: 'অফিস অ্যাডমিন ও ডেটা ZIP প্রস্তুত হচ্ছে...' });
     try {
-      const { fileCount, filename } = await generateAndDownloadAdminStandaloneZip({
+      const { fileCount, filename, downloadUrl } = await generateAndDownloadAdminStandaloneZip({
         users,
         drivers,
         rides,
@@ -2404,8 +2449,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           setZipProgress({ percent, stage });
         },
       });
+      setLastZipDownload({ filename, url: downloadUrl, fileCount });
       showExportToast(
-        `${filename} ডাউনলোড হয়েছে (${fileCount} টি ফাইল ও সব লাইভ ডেটা ব্যাকআপ)।`
+        `${filename} প্রস্তুত হয়েছে (${fileCount} টি ফাইল ও সব লাইভ ডেটা ব্যাকআপ)।`
       );
     } catch (err) {
       showExportToast(
@@ -2421,7 +2467,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (zipProgress) return;
     setZipProgress({ percent: 5, stage: 'প্রস্তুত করা হচ্ছে...' });
     try {
-      const { fileCount, filename } = await generateAndDownloadAllFilesZip({
+      const { fileCount, filename, downloadUrl } = await generateAndDownloadAllFilesZip({
         users,
         drivers,
         rides,
@@ -2434,7 +2480,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           setZipProgress({ percent, stage });
         },
       });
-      showExportToast(`${filename} সফলভাবে তৈরি ও ডাউনলোড হয়েছে (${fileCount} টি ফাইল)।`);
+      setLastZipDownload({ filename, url: downloadUrl, fileCount });
+      showExportToast(`${filename} সফলভাবে তৈরি হয়েছে (${fileCount} টি ফাইল)।`);
     } catch (err) {
       showExportToast(
         err instanceof Error ? `ZIP তৈরি ব্যর্থ: ${err.message}` : 'ZIP ফাইল তৈরি করা যায়নি।'
@@ -3407,6 +3454,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       {exportNotice && (
         <div className="mx-5 mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
           {exportNotice}
+        </div>
+      )}
+
+      {lastZipDownload && (
+        <div className="mx-5 mt-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-emerald-950">
+            <div className="font-bold">ডাউনলোড লিংক প্রস্তুত: {lastZipDownload.filename}</div>
+            <div className="text-[11px] text-emerald-800 mt-0.5">
+              অটো-ডাউনলোড শুরু না হলে পাশের সবুজ বাটনে সরাসরি ক্লিক করুন।
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={lastZipDownload.url}
+              download={lastZipDownload.filename}
+              className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>এখানে ক্লিক করে ডাউনলোড করুন</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setLastZipDownload(null)}
+              className="w-8 h-8 rounded-lg border border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-100 flex items-center justify-center cursor-pointer"
+              aria-label="বন্ধ করুন"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -7311,19 +7387,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       অ্যাডমিন কোড ছাড়া শুধুমাত্র যাত্রী ও রাইডার অ্যাপের সম্পূর্ণ প্রজেক্ট — GitHub বা যেকোনো হোস্টিংয়ে <span className="font-mono-nums font-semibold">npm run build</span> করে লাইভ করার জন্য।
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(zipProgress)}
-                    onClick={handleDownloadUserRiderZip}
-                    className="w-full h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
-                  >
-                    <Archive className="w-4 h-4" />
-                    <span>
-                      {zipProgress
-                        ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                        : 'যাত্রী-রাইডার ZIP ডাউনলোড'}
-                    </span>
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(zipProgress)}
+                      onClick={handleDownloadUserRiderZip}
+                      className="w-full h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                    >
+                      <Archive className="w-4 h-4" />
+                      <span>
+                        {zipProgress
+                          ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
+                          : 'যাত্রী-রাইডার ZIP ডাউনলোড'}
+                      </span>
+                    </button>
+                    {serverDownloadAvailable && (
+                      <a
+                        href="/api/download/user-rider.zip"
+                        download
+                        className="w-full h-9 px-3 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>সরাসরি লিংক: user-rider.zip</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
 
                 {/* 2. Office Admin Source + Full Data ZIP */}
@@ -7339,19 +7427,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       অফিস অ্যাডমিন প্যানেলের সম্পূর্ণ প্রজেক্ট + <span className="font-mono-nums">data-snapshots/</span> ফোল্ডারে সব কালেকশনের CSV ও JSON ব্যাকআপ।
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(zipProgress)}
-                    onClick={handleDownloadAdminStandaloneZip}
-                    className="w-full h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
-                  >
-                    <Archive className="w-4 h-4" />
-                    <span>
-                      {zipProgress
-                        ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                        : 'অ্যাডমিন ও ডেটা ZIP ডাউনলোড'}
-                    </span>
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(zipProgress)}
+                      onClick={handleDownloadAdminStandaloneZip}
+                      className="w-full h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                    >
+                      <Archive className="w-4 h-4" />
+                      <span>
+                        {zipProgress
+                          ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
+                          : 'অ্যাডমিন ও ডেটা ZIP ডাউনলোড'}
+                      </span>
+                    </button>
+                    {serverDownloadAvailable && (
+                      <a
+                        href="/api/download/admin-office.zip"
+                        download
+                        className="w-full h-9 px-3 rounded-xl border border-emerald-500/40 bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>সরাসরি লিংক: admin-office.zip</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
 
                 {/* 3. Complete Combined Archive */}
@@ -7367,19 +7467,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       মূল মাল্টি-পেজ প্রজেক্ট (<span className="font-mono-nums">/</span> + <span className="font-mono-nums">/office-admin</span>) এবং সব লাইভ ডেটা একসাথে সংরক্ষণ করুন।
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(zipProgress)}
-                    onClick={handleDownloadAllFilesZip}
-                    className="w-full h-10 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Archive className="w-4 h-4 text-emerald-700" />
-                    <span>
-                      {zipProgress
-                        ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                        : 'সব ফাইল (.ZIP) ডাউনলোড'}
-                    </span>
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(zipProgress)}
+                      onClick={handleDownloadAllFilesZip}
+                      className="w-full h-10 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Archive className="w-4 h-4 text-emerald-700" />
+                      <span>
+                        {zipProgress
+                          ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
+                          : 'সব ফাইল (.ZIP) ডাউনলোড'}
+                      </span>
+                    </button>
+                    {serverDownloadAvailable && (
+                      <a
+                        href="/api/download/complete-archive.zip"
+                        download
+                        className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>সরাসরি লিংক: complete-archive.zip</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
             </section>

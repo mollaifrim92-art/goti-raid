@@ -12,6 +12,20 @@ import {
   WalletTopUpRequest,
 } from '../types';
 import { isHashedPassword } from './authUtils';
+import {
+  ADMIN_ONLY_SOURCE_FILES,
+  buildAdminOfficeManifestJson,
+  buildAdminStandaloneHtml,
+  buildAdminStandaloneViteConfig,
+  buildCleanStandalonePackageJson,
+  buildUserRiderFirebaseJson,
+  buildUserRiderManifestJson,
+  buildUserRiderNetlifyToml,
+  buildUserRiderVercelJson,
+  buildUserRiderViteConfig,
+  DEFAULT_GITIGNORE,
+  USER_ONLY_SOURCE_FILES,
+} from './standaloneTemplates';
 
 const SOURCE_FILE_LOADERS = import.meta.glob(
   [
@@ -20,6 +34,7 @@ const SOURCE_FILE_LOADERS = import.meta.glob(
     '/package.json',
     '/tsconfig.json',
     '/vite.config.ts',
+    '/server.ts',
     '/netlify.toml',
     '/vercel.json',
     '/firebase.json',
@@ -41,32 +56,6 @@ const SRC_ASSET_URL_LOADERS = import.meta.glob(
   ['/src/assets/**/*.jpg', '/src/assets/**/*.jpeg', '/src/assets/**/*.png', '/src/assets/**/*.svg'],
   { query: '?url', import: 'default' }
 ) as Record<string, () => Promise<string>>;
-
-const ADMIN_ONLY_SOURCE_FILES = new Set([
-  'src/AdminApp.tsx',
-  'src/adminMain.tsx',
-  'src/components/AdminPortal.tsx',
-  'src/components/AdminAddRiderModal.tsx',
-  'src/utils/zipExport.ts',
-  'src/utils/exportUtils.ts',
-]);
-
-const USER_ONLY_SOURCE_FILES = new Set([
-  'src/App.tsx',
-  'src/main.tsx',
-  'src/components/AuthScreen.tsx',
-  'src/components/AccountSettingsView.tsx',
-  'src/components/DriverPortal.tsx',
-  'src/components/InteractiveRouteMap.tsx',
-  'src/components/LocationAutocompleteInput.tsx',
-  'src/components/PWAInstallButton.tsx',
-  'src/components/PassengerPortal.tsx',
-  'src/components/RideChatBox.tsx',
-  'src/components/RideRatingCard.tsx',
-  'src/components/ShareTripButton.tsx',
-  'src/components/SplashScreen.tsx',
-  'src/hooks/usePWAInstall.ts',
-]);
 
 function escapeCsvCell(value: string | number | boolean | undefined | null): string {
   if (typeof value === 'number') {
@@ -108,321 +97,55 @@ export interface BundleZipInput {
   onProgress?: (percent: number, stage: string) => void;
 }
 
-const DEFAULT_GITIGNORE = `node_modules/
-dist/
-.env
-.env.local
-.env.*.local
-*.local
-.DS_Store
-`;
-
-function buildUserRiderViteConfig(): string {
-  return `import tailwindcss from '@tailwindcss/vite';
-import react from '@vitejs/plugin-react';
-import fs from 'fs';
-import path from 'path';
-import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
-
-export default defineConfig(() => {
-  return {
-    base: '/',
-    plugins: [
-      react(),
-      tailwindcss(),
-      VitePWA({
-        registerType: 'autoUpdate',
-        manifestFilename: 'manifest.json',
-        includeAssets: ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
-        manifest: {
-          id: '/',
-          name: 'গতি রাইড',
-          short_name: 'গতি রাইড',
-          description: 'গতি রাইড — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
-          theme_color: '#0b5e43',
-          background_color: '#0b5e43',
-          display: 'standalone',
-          start_url: '/',
-          scope: '/',
-          icons: [
-            {src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any'},
-            {src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
-            {src: '/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
-            {src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable'},
-          ],
-        },
-        workbox: {
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\\/api\\//, /^\\/_redirects$/],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-        },
-        devOptions: {
-          enabled: false,
-          type: 'module',
-        },
-      }),
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) return;
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-        },
-      },
-    ],
-    resolve: {
-      alias: {
-        '@': path.resolve(__dirname, '.'),
-      },
-    },
-    server: {
-      allowedHosts: true as const,
-      hmr: process.env.DISABLE_HMR !== 'true',
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
-    },
-  };
-});
-`;
-}
-
-function buildUserRiderNetlifyToml(): string {
-  return `[build]
-  command = "npm run build"
-  publish = "dist"
-
-[[redirects]]
-  from = "/*"
-  to = "/index.html"
-  status = 200
-
-[[headers]]
-  for = "/*"
-  [headers.values]
-    X-Content-Type-Options = "nosniff"
-    Referrer-Policy = "strict-origin-when-cross-origin"
-    X-XSS-Protection = "1; mode=block"
-    Permissions-Policy = "geolocation=(self), microphone=(), camera=()"
-
-[[headers]]
-  for = "/assets/*"
-  [headers.values]
-    Cache-Control = "public, max-age=31536000, immutable"
-
-[[headers]]
-  for = "/sw.js"
-  [headers.values]
-    Cache-Control = "no-cache, no-store, must-revalidate"
-
-[[headers]]
-  for = "/index.html"
-  [headers.values]
-    Cache-Control = "no-cache, no-store, must-revalidate"
-
-[[headers]]
-  for = "/manifest.json"
-  [headers.values]
-    Cache-Control = "public, max-age=0, must-revalidate"
-`;
-}
-
-function buildUserRiderVercelJson(): string {
-  return JSON.stringify(
-    {
-      $schema: 'https://openapi.vercel.sh/vercel.json',
-      rewrites: [{ source: '/(.*)', destination: '/index.html' }],
-      headers: [
-        {
-          source: '/sw.js',
-          headers: [{ key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' }],
-        },
-        {
-          source: '/index.html',
-          headers: [{ key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' }],
-        },
-        {
-          source: '/manifest.json',
-          headers: [{ key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' }],
-        },
-        {
-          source: '/assets/(.*)',
-          headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }],
-        },
-      ],
-    },
-    null,
-    2
-  );
-}
-
-function buildUserRiderFirebaseJson(): string {
-  return JSON.stringify(
-    {
-      firestore: { rules: 'firestore.rules' },
-      hosting: {
-        public: 'dist',
-        ignore: ['firebase.json', '**/.*', '**/node_modules/**'],
-        rewrites: [{ source: '**', destination: '/index.html' }],
-      },
-    },
-    null,
-    2
-  );
-}
-
-function buildAdminStandaloneHtml(): string {
-  return `<!doctype html>
-<html lang="bn">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-    <meta name="robots" content="noindex, nofollow" />
-    <meta name="theme-color" content="#0b5e43" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="গতি রাইড" />
-    <link rel="manifest" href="/manifest.json" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <link rel="icon" type="image/png" sizes="512x512" href="/icon.png" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
-    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
-    <link rel="shortcut icon" type="image/png" href="/favicon.png" />
-    <title>গতি রাইড · অফিস অ্যাডমিন</title>
-    <meta
-      name="description"
-      content="গতি রাইড অফিস কন্ট্রোল প্যানেল — অনুমোদিত অফিস বস ও স্টাফদের জন্য।"
-    />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
-      rel="stylesheet"
-    />
-  </head>
-  <body class="bg-slate-100 text-slate-900 antialiased selection:bg-emerald-100 selection:text-emerald-900">
-    <div id="admin-root"></div>
-    <script type="module" src="/src/adminMain.tsx"></script>
-  </body>
-</html>
-`;
-}
-
-function buildAdminStandaloneViteConfig(): string {
-  return `import tailwindcss from '@tailwindcss/vite';
-import react from '@vitejs/plugin-react';
-import fs from 'fs';
-import path from 'path';
-import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
-
-export default defineConfig(() => {
-  return {
-    base: '/',
-    plugins: [
-      react(),
-      tailwindcss(),
-      VitePWA({
-        registerType: 'autoUpdate',
-        manifestFilename: 'manifest.json',
-        includeAssets: ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
-        manifest: {
-          id: '/',
-          name: 'গতি রাইড · অফিস অ্যাডমিন',
-          short_name: 'গতি রাইড',
-          description: 'গতি রাইড অফিস কন্ট্রোল প্যানেল।',
-          theme_color: '#0b5e43',
-          background_color: '#0b5e43',
-          display: 'standalone',
-          start_url: '/',
-          scope: '/',
-          icons: [
-            {src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any'},
-            {src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
-            {src: '/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
-            {src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable'},
-          ],
-        },
-        workbox: {
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\\/api\\//, /^\\/_redirects$/],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-        },
-        devOptions: {
-          enabled: false,
-          type: 'module',
-        },
-      }),
-      {
-        name: 'mirror-office-admin-routes',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) return;
-          const distDir = path.resolve(__dirname, 'dist');
-          const builtIndex = path.resolve(distDir, 'index.html');
-          if (fs.existsSync(builtIndex)) {
-            fs.copyFileSync(builtIndex, path.resolve(distDir, 'office-admin.html'));
-            const dirAdmin = path.resolve(distDir, 'office-admin');
-            fs.mkdirSync(dirAdmin, {recursive: true});
-            fs.copyFileSync(builtIndex, path.resolve(dirAdmin, 'index.html'));
-          }
-        },
-      },
-    ],
-    resolve: {
-      alias: {
-        '@': path.resolve(__dirname, '.'),
-      },
-    },
-    server: {
-      allowedHosts: true as const,
-      hmr: process.env.DISABLE_HMR !== 'true',
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
-    },
-  };
-});
-`;
-}
-
 async function addBinaryAssetsToZip(
   zip: JSZip,
   assetUrls: string[],
   targetPrefix: string
 ): Promise<number> {
   let added = 0;
-  for (const assetUrl of assetUrls) {
-    try {
-      const res = await fetch(assetUrl);
-      if (res.ok) {
+  await Promise.all(
+    assetUrls.map(async (assetUrl) => {
+      try {
+        const res = await fetch(assetUrl);
+        if (!res.ok) return;
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
         const isBinaryAsset = /\.(png|jpg|jpeg|svg|ico|webp)$/i.test(assetUrl);
         if (isBinaryAsset && contentType.includes('text/html')) {
-          continue;
+          return;
         }
         const buf = await res.arrayBuffer();
         const cleanPath = assetUrl.replace(/^\//, '');
         zip.file(`${targetPrefix}${cleanPath}`, buf);
         added++;
+      } catch {
+        // Skip unavailable asset cleanly
       }
-    } catch {
-      // Skip unavailable asset cleanly
-    }
-  }
+    })
+  );
   return added;
+}
+
+async function loadSourceEntriesInBatches(
+  entries: Array<[string, () => Promise<string>]>,
+  onBatchDone: (completed: number) => void,
+  onFileLoaded: (relPath: string, content: string) => void
+) {
+  const BATCH_SIZE = 10;
+  for (let i = 0; i < entries.length; i += BATCH_SIZE) {
+    const batch = entries.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async ([rawPath, loader]) => {
+        const relPath = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
+        try {
+          const content = await loader();
+          onFileLoaded(relPath, content);
+        } catch {
+          // Skip unreadable file cleanly
+        }
+      })
+    );
+    onBatchDone(Math.min(entries.length, i + batch.length));
+  }
 }
 
 async function addSrcAssetsToZip(zip: JSZip): Promise<number> {
@@ -773,15 +496,20 @@ function appendAllDataSnapshotsToZip(zip: JSZip, input: BundleZipInput, dateStam
   return count;
 }
 
-function triggerZipDownload(blob: Blob, filename: string) {
+function triggerZipDownload(blob: Blob, filename: string): string {
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 2500);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  } catch {
+    // Fallback link remains accessible via returned blob URL
+  }
+  return url;
 }
 
 /**
@@ -791,7 +519,7 @@ function triggerZipDownload(blob: Blob, filename: string) {
  */
 export async function generateAndDownloadUserRiderZip(
   onProgress?: (percent: number, stage: string) => void
-): Promise<{ fileCount: number; filename: string }> {
+): Promise<{ fileCount: number; filename: string; downloadUrl: string }> {
   const zip = new JSZip();
   const dateStamp = new Date().toISOString().slice(0, 10);
   const filename = `goti-ride-user-rider-source-${dateStamp}.zip`;
@@ -815,25 +543,26 @@ export async function generateAndDownloadUserRiderZip(
     'firebase-applet-config.json',
   ]);
 
-  const entries = Object.entries(SOURCE_FILE_LOADERS);
-  for (let i = 0; i < entries.length; i++) {
-    const [rawPath, loader] = entries[i];
+  const entries = Object.entries(SOURCE_FILE_LOADERS).filter(([rawPath]) => {
     const relPath = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
-
     const isSrcFile = relPath.startsWith('src/');
-    const isAllowed = isSrcFile ? !ADMIN_ONLY_SOURCE_FILES.has(relPath) : rootAllowed.has(relPath);
-    if (!isAllowed) continue;
+    return isSrcFile ? !ADMIN_ONLY_SOURCE_FILES.has(relPath) : rootAllowed.has(relPath);
+  });
 
-    try {
-      const content = await loader();
-      zip.file(relPath, content);
+  await loadSourceEntriesInBatches(
+    entries,
+    (done) => {
+      const pct = 10 + Math.round((done / Math.max(1, entries.length)) * 40);
+      onProgress?.(pct, `যাত্রী ও রাইডার ফাইল যুক্ত হচ্ছে (${fileCount})...`);
+    },
+    (relPath, content) => {
+      zip.file(
+        relPath,
+        relPath === 'package.json' ? buildCleanStandalonePackageJson(content, 'user') : content
+      );
       fileCount++;
-    } catch {
-      // Skip unreadable file
     }
-    const pct = 10 + Math.round(((i + 1) / Math.max(1, entries.length)) * 40);
-    onProgress?.(pct, `যাত্রী ও রাইডার ফাইল যুক্ত হচ্ছে (${fileCount})...`);
-  }
+  );
 
   // Standalone hosting & build configuration (User + Rider ONLY)
   zip.file('.gitignore', DEFAULT_GITIGNORE);
@@ -842,6 +571,7 @@ export async function generateAndDownloadUserRiderZip(
   zip.file('vercel.json', buildUserRiderVercelJson());
   zip.file('firebase.json', buildUserRiderFirebaseJson());
   zip.file('public/_redirects', '/* /index.html 200\n');
+  zip.file('public/manifest.json', buildUserRiderManifestJson());
   zip.file(
     'DEPLOY-GUIDE.txt',
     `গতি রাইড — যাত্রী ও রাইডার অ্যাপ (User & Rider Standalone)
@@ -855,13 +585,12 @@ export async function generateAndDownloadUserRiderZip(
 ৪. পাবলিশ হওয়ার পর Firebase Console -> Authentication -> Settings -> Authorized domains-এ আপনার নতুন ডোমেইন নাম যুক্ত করুন।
 `
   );
-  fileCount += 7;
+  fileCount += 8;
 
   onProgress?.(55, 'ইমেজ ও PWA আইকন সংগ্রহ করা হচ্ছে...');
   fileCount += await addBinaryAssetsToZip(
     zip,
     [
-      '/manifest.json',
       '/icon.png',
       '/icon.svg',
       '/favicon.png',
@@ -885,8 +614,8 @@ export async function generateAndDownloadUserRiderZip(
   );
 
   onProgress?.(100, 'ডাউনলোড শুরু হয়েছে!');
-  triggerZipDownload(blob, filename);
-  return { fileCount, filename };
+  const downloadUrl = triggerZipDownload(blob, filename);
+  return { fileCount, filename, downloadUrl };
 }
 
 /**
@@ -896,7 +625,7 @@ export async function generateAndDownloadUserRiderZip(
  */
 export async function generateAndDownloadAdminStandaloneZip(
   input: BundleZipInput
-): Promise<{ fileCount: number; filename: string }> {
+): Promise<{ fileCount: number; filename: string; downloadUrl: string }> {
   const { onProgress } = input;
   const zip = new JSZip();
   const dateStamp = new Date().toISOString().slice(0, 10);
@@ -916,25 +645,26 @@ export async function generateAndDownloadAdminStandaloneZip(
     'firestore.rules',
   ]);
 
-  const entries = Object.entries(SOURCE_FILE_LOADERS);
-  for (let i = 0; i < entries.length; i++) {
-    const [rawPath, loader] = entries[i];
+  const entries = Object.entries(SOURCE_FILE_LOADERS).filter(([rawPath]) => {
     const relPath = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
-
     const isSrcFile = relPath.startsWith('src/');
-    const isAllowed = isSrcFile ? !USER_ONLY_SOURCE_FILES.has(relPath) : rootAllowed.has(relPath);
-    if (!isAllowed) continue;
+    return isSrcFile ? !USER_ONLY_SOURCE_FILES.has(relPath) : rootAllowed.has(relPath);
+  });
 
-    try {
-      const content = await loader();
-      zip.file(relPath, content);
+  await loadSourceEntriesInBatches(
+    entries,
+    (done) => {
+      const pct = 10 + Math.round((done / Math.max(1, entries.length)) * 35);
+      onProgress?.(pct, `অ্যাডমিন সোর্স ফাইল যুক্ত হচ্ছে (${fileCount})...`);
+    },
+    (relPath, content) => {
+      zip.file(
+        relPath,
+        relPath === 'package.json' ? buildCleanStandalonePackageJson(content, 'admin') : content
+      );
       fileCount++;
-    } catch {
-      // Skip unreadable file
     }
-    const pct = 10 + Math.round(((i + 1) / Math.max(1, entries.length)) * 35);
-    onProgress?.(pct, `অ্যাডমিন সোর্স ফাইল যুক্ত হচ্ছে (${fileCount})...`);
-  }
+  );
 
   // Standalone Office Admin Entry & universal static hosting configs
   const adminHtml = buildAdminStandaloneHtml();
@@ -977,24 +707,9 @@ export async function generateAndDownloadAdminStandaloneZip(
     'public/'
   );
 
-  // Use office-admin manifest as primary manifest.json for standalone Admin deploy
-  try {
-    const manifestRes = await fetch('/office-admin-manifest.json');
-    if (manifestRes.ok) {
-      const rawManifest = await manifestRes.json();
-      const standaloneManifest = {
-        ...rawManifest,
-        id: '/',
-        start_url: '/',
-        scope: '/',
-      };
-      zip.file('public/manifest.json', JSON.stringify(standaloneManifest, null, 2));
-      zip.file('public/office-admin-manifest.json', JSON.stringify(rawManifest, null, 2));
-      fileCount += 2;
-    }
-  } catch {
-    // Fallback handled by VitePWA manifest generator
-  }
+  zip.file('public/manifest.json', buildAdminOfficeManifestJson(true));
+  zip.file('public/office-admin-manifest.json', buildAdminOfficeManifestJson(false));
+  fileCount += 2;
 
   onProgress?.(65, 'সব লাইভ ডেটা (CSV ও JSON) ব্যাকআপ তৈরি হচ্ছে...');
   fileCount += appendAllDataSnapshotsToZip(zip, input, dateStamp);
@@ -1009,8 +724,8 @@ export async function generateAndDownloadAdminStandaloneZip(
   );
 
   onProgress?.(100, 'ডাউনলোড শুরু হয়েছে!');
-  triggerZipDownload(blob, filename);
-  return { fileCount, filename };
+  const downloadUrl = triggerZipDownload(blob, filename);
+  return { fileCount, filename, downloadUrl };
 }
 
 /**
@@ -1018,7 +733,7 @@ export async function generateAndDownloadAdminStandaloneZip(
  */
 export async function generateAndDownloadAllFilesZip(
   input: BundleZipInput
-): Promise<{ fileCount: number; filename: string }> {
+): Promise<{ fileCount: number; filename: string; downloadUrl: string }> {
   const { onProgress } = input;
   const zip = new JSZip();
   const dateStamp = new Date().toISOString().slice(0, 10);
@@ -1028,30 +743,26 @@ export async function generateAndDownloadAllFilesZip(
   onProgress?.(10, 'অ্যাপ্লিকেশন সোর্স ফাইল সংগ্রহ করা হচ্ছে...');
 
   const sourceEntries = Object.entries(SOURCE_FILE_LOADERS);
-  for (let i = 0; i < sourceEntries.length; i++) {
-    const [rawPath, loader] = sourceEntries[i];
-    try {
-      const content = await loader();
-      const zipPath = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
-      zip.file(`source/${zipPath}`, content);
+  await loadSourceEntriesInBatches(
+    sourceEntries,
+    (done) => {
+      const pct = 10 + Math.round((done / Math.max(1, sourceEntries.length)) * 35);
+      onProgress?.(pct, `সোর্স ফাইল যোগ হচ্ছে (${done}/${sourceEntries.length})...`);
+    },
+    (relPath, content) => {
+      zip.file(`source/${relPath}`, content);
       fileCount++;
-    } catch {
-      // Skip unreadable loader cleanly
     }
-    if (sourceEntries.length > 0) {
-      const pct = 10 + Math.round(((i + 1) / sourceEntries.length) * 35);
-      onProgress?.(pct, `সোর্স ফাইল যোগ হচ্ছে (${i + 1}/${sourceEntries.length})...`);
-    }
-  }
+  );
   zip.file('source/.gitignore', DEFAULT_GITIGNORE);
-  fileCount++;
+  zip.file('source/public/manifest.json', buildUserRiderManifestJson());
+  zip.file('source/public/office-admin-manifest.json', buildAdminOfficeManifestJson(false));
+  fileCount += 3;
 
   onProgress?.(50, 'PWA ও আইকন অ্যাসেট সংগ্রহ করা হচ্ছে...');
   fileCount += await addBinaryAssetsToZip(
     zip,
     [
-      '/manifest.json',
-      '/office-admin-manifest.json',
       '/_redirects',
       '/icon.png',
       '/icon.svg',
@@ -1107,8 +818,8 @@ export async function generateAndDownloadAllFilesZip(
   );
 
   onProgress?.(100, 'ডাউনলোড শুরু হয়েছে!');
-  triggerZipDownload(blob, filename);
+  const downloadUrl = triggerZipDownload(blob, filename);
 
-  return { fileCount, filename };
+  return { fileCount, filename, downloadUrl };
 }
 
