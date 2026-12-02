@@ -190,6 +190,13 @@ export default defineConfig(() => {
             return;
           }
 
+          if (isUserOnly || isAdminOnly) {
+            const distDownloads = path.resolve(distDir, 'downloads');
+            if (fs.existsSync(distDownloads)) {
+              fs.rmSync(distDownloads, {recursive: true, force: true});
+            }
+          }
+
           if (!isAdminOnly) {
             const srcAssets = path.resolve(__dirname, 'src/assets');
             const distAssets = path.resolve(distDir, 'src/assets');

@@ -32,6 +32,7 @@ const SOURCE_FILE_LOADERS = import.meta.glob(
     '/.env.example',
     '/.github/workflows/auto-split-deploy.yml',
     '/.github/scripts/split-branches.mjs',
+    '/scripts/build-drop-zips.mjs',
     '/src/**/*.ts',
     '/src/**/*.tsx',
     '/src/**/*.css',
@@ -1108,3 +1109,61 @@ export async function generateAndDownloadAllFilesZip(
 
   return { fileCount, filename };
 }
+
+async function downloadPrebuiltNetlifyDropZip(
+  assetUrl: string,
+  targetFilename: string,
+  labelBn: string,
+  onProgress?: (percent: number, stage: string) => void
+): Promise<{ fileCount: number; filename: string }> {
+  onProgress?.(20, `${labelBn} Netlify Drop প্যাকেজ ডাউনলোড হচ্ছে...`);
+  const res = await fetch(assetUrl, { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(
+      `প্যাকেজ ফাইল পাওয়া যায়নি (${res.status})। সোর্স কোড ZIP ব্যবহার করে npm run build চালিয়ে dist আপলোড করুন।`
+    );
+  }
+  onProgress?.(60, 'স্ট্যাটিক ফাইল যাচাই করা হচ্ছে...');
+  const buf = await res.arrayBuffer();
+  const parsed = await JSZip.loadAsync(buf);
+  if (!parsed.file('index.html')) {
+    throw new Error('অকার্যকর Netlify Drop বান্ডেল পাওয়া গেছে।');
+  }
+  const fileCount = Object.values(parsed.files).filter((f) => !f.dir).length;
+  onProgress?.(100, 'ডাউনলোড শুরু হয়েছে!');
+  triggerZipDownload(new Blob([buf], { type: 'application/zip' }), targetFilename);
+  return { fileCount, filename: targetFilename };
+}
+
+/**
+ * 4. Pre-Built Static Netlify Drop ZIP (User + Rider ONLY)
+ *    - Extract & drag-and-drop directly onto app.netlify.com/drop (NO npm run build needed)
+ */
+export async function generateAndDownloadUserRiderNetlifyDropZip(
+  onProgress?: (percent: number, stage: string) => void
+): Promise<{ fileCount: number; filename: string }> {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return downloadPrebuiltNetlifyDropZip(
+    '/downloads/user-rider-netlify-drop.zip',
+    `goti-ride-user-rider-netlify-drop-${dateStamp}.zip`,
+    'যাত্রী ও রাইডার',
+    onProgress
+  );
+}
+
+/**
+ * 5. Pre-Built Static Netlify Drop ZIP (Office Admin ONLY)
+ *    - Extract & drag-and-drop directly onto app.netlify.com/drop (NO npm run build needed)
+ */
+export async function generateAndDownloadAdminNetlifyDropZip(
+  onProgress?: (percent: number, stage: string) => void
+): Promise<{ fileCount: number; filename: string }> {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return downloadPrebuiltNetlifyDropZip(
+    '/downloads/admin-office-netlify-drop.zip',
+    `goti-ride-admin-office-netlify-drop-${dateStamp}.zip`,
+    'অফিস অ্যাডমিন',
+    onProgress
+  );
+}
+

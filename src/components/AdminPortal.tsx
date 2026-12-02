@@ -111,8 +111,10 @@ import {
   downloadTextFile,
 } from '../utils/exportUtils';
 import {
+  generateAndDownloadAdminNetlifyDropZip,
   generateAndDownloadAdminStandaloneZip,
   generateAndDownloadAllFilesZip,
+  generateAndDownloadUserRiderNetlifyDropZip,
   generateAndDownloadUserRiderZip,
 } from '../utils/zipExport';
 import {
@@ -2359,6 +2361,54 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     showExportToast('সম্পূর্ণ ডাটাবেস ব্যাকআপ JSON ডাউনলোড হয়েছে।');
   }
 
+  async function handleDownloadUserRiderNetlifyDropZip() {
+    if (!ensureAdminSession()) return;
+    if (zipProgress) return;
+    setZipProgress({ percent: 15, stage: 'Netlify Drop (যাত্রী ও রাইডার) প্রস্তুত হচ্ছে...' });
+    try {
+      const { fileCount, filename } = await generateAndDownloadUserRiderNetlifyDropZip(
+        (percent, stage) => {
+          setZipProgress({ percent, stage });
+        }
+      );
+      showExportToast(
+        `${filename} ডাউনলোড হয়েছে (${fileCount} টি বিল্ড ফাইল · Extract করে সরাসরি Netlify Drop-এ দিন)।`
+      );
+    } catch (err) {
+      showExportToast(
+        err instanceof Error
+          ? `Netlify Drop ZIP ব্যর্থ: ${err.message}`
+          : 'Netlify Drop ZIP ডাউনলোড করা যায়নি।'
+      );
+    } finally {
+      setTimeout(() => setZipProgress(null), 1200);
+    }
+  }
+
+  async function handleDownloadAdminNetlifyDropZip() {
+    if (!ensureAdminSession()) return;
+    if (zipProgress) return;
+    setZipProgress({ percent: 15, stage: 'Netlify Drop (অফিস অ্যাডমিন) প্রস্তুত হচ্ছে...' });
+    try {
+      const { fileCount, filename } = await generateAndDownloadAdminNetlifyDropZip(
+        (percent, stage) => {
+          setZipProgress({ percent, stage });
+        }
+      );
+      showExportToast(
+        `${filename} ডাউনলোড হয়েছে (${fileCount} টি বিল্ড ফাইল · Extract করে আলাদা Netlify Drop-এ দিন)।`
+      );
+    } catch (err) {
+      showExportToast(
+        err instanceof Error
+          ? `Netlify Drop ZIP ব্যর্থ: ${err.message}`
+          : 'অফিস অ্যাডমিন Netlify Drop ZIP ডাউনলোড করা যায়নি।'
+      );
+    } finally {
+      setTimeout(() => setZipProgress(null), 1200);
+    }
+  }
+
   async function handleDownloadUserRiderZip() {
     if (!ensureAdminSession()) return;
     if (zipProgress) return;
@@ -3109,24 +3159,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <button
             type="button"
             disabled={Boolean(zipProgress)}
-            onClick={handleDownloadUserRiderZip}
+            onClick={handleDownloadUserRiderNetlifyDropZip}
             className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+            title="Extract করে সরাসরি Netlify Drop-এ আপলোডের জন্য রেডি স্ট্যাটিক বান্ডেল"
           >
             <Archive className="w-3.5 h-3.5" />
             <span>
-              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'যাত্রী ও রাইডার (.ZIP)'}
+              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'যাত্রী-রাইডার Netlify (.ZIP)'}
             </span>
           </button>
 
           <button
             type="button"
             disabled={Boolean(zipProgress)}
-            onClick={handleDownloadAdminStandaloneZip}
+            onClick={handleDownloadAdminNetlifyDropZip}
             className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+            title="Extract করে আলাদা অ্যাডমিন Netlify Drop-এ আপলোডের জন্য রেডি স্ট্যাটিক বান্ডেল"
           >
             <Archive className="w-3.5 h-3.5 text-emerald-400" />
             <span>
-              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'অ্যাডমিন ও ডেটা (.ZIP)'}
+              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'অ্যাডমিন Netlify (.ZIP)'}
             </span>
           </button>
 
@@ -7243,71 +7295,141 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* 6. EXPORT & APP PUBLISH CENTER */}
         {tab === 'publish' && (
           <div className="space-y-6">
-            {/* Separate Netlify-Ready ZIP Archives */}
+            {/* 1. Zero-Build Pre-Built Netlify Drop Ready Bundles */}
             <section className="space-y-3">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                  <Archive className="w-4 h-4 text-emerald-700" />
-                  <span>আলাদা Netlify রেডি .ZIP প্যাকেজ · Separate Netlify Deploy ZIPs</span>
+                  <Rocket className="w-4 h-4 text-emerald-700" />
+                  <span>সরাসরি Netlify Drop-এ পাবলিশ (.ZIP — কোন Build লাগবে না)</span>
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  যাত্রী ও রাইডার অ্যাপ এবং অফিস অ্যাডমিন প্যানেল সম্পূর্ণ আলাদা ও অটুটভাবে Netlify-তে পাবলিশ করার জন্য নিচের .ZIP ফাইল ডাউনলোড করে Extract করুন। কোনো কোড বা ডেটা বাদ পড়বে না।
+                  কোনো টার্মিনাল বা <span className="font-mono-nums">npm run build</span> ছাড়াই নিচের ZIP Extract করে পাওয়া ফোল্ডারটি সরাসরি{' '}
+                  <span className="font-mono-nums font-semibold">app.netlify.com/drop</span>-এ ছেড়ে দিলেই লাইভ হয়ে যাবে (Build failed exit code 2 এরর আর হবে না)।
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                <div className="p-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50/80 flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-bold">
+                      ১. সরাসরি Netlify Drop রেডি (পাবলিক)
+                    </div>
+                    <div className="text-sm font-extrabold text-emerald-950">
+                      যাত্রী ও রাইডার — Netlify Drop (.ZIP)
+                    </div>
+                    <p className="text-xs text-emerald-900/90 leading-relaxed">
+                      আগে থেকেই কম্পাইল করা রেডি <span className="font-mono-nums font-semibold">dist</span> ফাইল — অ্যাডমিনের কোনো অংশ নেই। Extract করে পুরো ফোল্ডারটি Netlify Drop-এ ড্র্যাগ করুন।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(zipProgress)}
+                    onClick={handleDownloadUserRiderNetlifyDropZip}
+                    className="w-full h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                  >
+                    <Rocket className="w-4 h-4" />
+                    <span>
+                      {zipProgress
+                        ? `ডাউনলোড হচ্ছে (${zipProgress.percent}%)...`
+                        : 'যাত্রী ও রাইডার Netlify Drop ZIP ডাউনলোড'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="p-4 rounded-2xl border-2 border-slate-900 bg-slate-900 text-white flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
+                      ২. সরাসরি Netlify Drop রেডি (অফিস প্রাইভেট)
+                    </div>
+                    <div className="text-sm font-extrabold text-white">
+                      অফিস অ্যাডমিন — Netlify Drop (.ZIP)
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      আগে থেকেই কম্পাইল করা শুধু অফিস বস ও স্টাফদের প্যানেল। Extract করে আলাদা Netlify সাইটে ড্র্যাগ করুন — Firebase থেকে সব লাইভ ডেটা নিয়ন্ত্রণ করতে পারবেন।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(zipProgress)}
+                    onClick={handleDownloadAdminNetlifyDropZip}
+                    className="w-full h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                  >
+                    <Rocket className="w-4 h-4" />
+                    <span>
+                      {zipProgress
+                        ? `ডাউনলোড হচ্ছে (${zipProgress.percent}%)...`
+                        : 'অফিস অ্যাডমিন Netlify Drop ZIP ডাউনলোড'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* 2. Separate Source Code + Live Data Backup ZIP Archives (For GitHub / Backup) */}
+            <section className="pt-4 border-t border-slate-200 space-y-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                  <Archive className="w-4 h-4 text-slate-700" />
+                  <span>সোর্স কোড ও সম্পূর্ণ ডেটা ব্যাকআপ (.ZIP) · Source &amp; Full Data Backups</span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  GitHub-এ কোড রাখা বা Netlify Git Connect (<span className="font-mono-nums">npm run build</span>) এবং অফলাইনে সব ডেটা ব্যাকআপ রাখার জন্য নিচের সোর্স ZIP ডাউনলোড করুন (সরাসরি Netlify Drop-এ দিলে কাজ করবে না, তার জন্য উপরের Netlify Drop বাটন ব্যবহার করুন)।
                 </p>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
-                {/* 1. User + Rider Standalone ZIP */}
-                <div className="p-4 rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 flex flex-col justify-between gap-3">
+                {/* 1. User + Rider Source ZIP */}
+                <div className="p-4 rounded-2xl border border-slate-200 bg-white flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
-                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-bold">
-                      ১. পাবলিক অ্যাপ (Netlify Ready)
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 text-[10px] font-bold">
+                      GitHub / বিল্ড সোর্স (পাবলিক)
                     </div>
-                    <div className="text-sm font-extrabold text-emerald-950">
-                      যাত্রী ও রাইডার অ্যাপ (.ZIP)
+                    <div className="text-sm font-extrabold text-slate-900">
+                      যাত্রী ও রাইডার সোর্স কোড (.ZIP)
                     </div>
-                    <p className="text-xs text-emerald-900/85 leading-relaxed">
-                      শুধুমাত্র যাত্রী (Passenger) ও রাইডার (Rider) অ্যাপের সব কোড, ইমেজ, আইকন, Firebase কনফিগ ও netlify.toml — অ্যাডমিন প্যানেলের কোনো ফাইল নেই। সরাসরি Extract করে Netlify-তে পাবলিশ করুন।
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      যাত্রী ও রাইডার অ্যাপের সম্পূর্ণ TypeScript/React সোর্স কোড — GitHub-এ পুশ করে <span className="font-mono-nums">npm run build</span> করার জন্য।
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={Boolean(zipProgress)}
                     onClick={handleDownloadUserRiderZip}
-                    className="w-full h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                    className="w-full h-10 px-4 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-900 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Archive className="w-4 h-4" />
                     <span>
                       {zipProgress
                         ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                        : 'যাত্রী ও রাইডার ZIP ডাউনলোড'}
+                        : 'যাত্রী-রাইডার সোর্স ZIP'}
                     </span>
                   </button>
                 </div>
 
-                {/* 2. Office Admin + Full Data Standalone ZIP */}
-                <div className="p-4 rounded-2xl border-2 border-slate-800 bg-slate-900 text-white flex flex-col justify-between gap-3">
+                {/* 2. Office Admin Source + Full Data ZIP */}
+                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
-                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
-                      ২. অফিস কন্ট্রোল + সব ডেটা
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-200 text-slate-800 text-[10px] font-bold">
+                      অ্যাডমিন সোর্স + সব ডেটা ব্যাকআপ
                     </div>
-                    <div className="text-sm font-extrabold text-white">
-                      অ্যাডমিন প্যানেল ও গুরুত্বপূর্ণ ডেটা (.ZIP)
+                    <div className="text-sm font-extrabold text-slate-900">
+                      অ্যাডমিন সোর্স ও সব ডেটা (.ZIP)
                     </div>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      শুধুমাত্র অফিস বস ও স্টাফদের আলাদা অ্যাডমিন ওয়েবসাইট (Extract করে আলাদা Netlify সাইটে দেওয়ার জন্য) + সব ৮টি কালেকশনের সম্পূর্ণ লাইভ ডেটাবেস ব্যাকআপ (CSV ও JSON)।
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      অফিস অ্যাডমিনের সম্পূর্ণ সোর্স কোড + <span className="font-mono-nums">data-snapshots/</span> ফোল্ডারে সব ৮টি কালেকশনের CSV ও JSON ব্যাকআপ।
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={Boolean(zipProgress)}
                     onClick={handleDownloadAdminStandaloneZip}
-                    className="w-full h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                    className="w-full h-10 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <Archive className="w-4 h-4" />
+                    <Archive className="w-4 h-4 text-emerald-400" />
                     <span>
                       {zipProgress
                         ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                        : 'অ্যাডমিন ও সব ডেটা ZIP ডাউনলোড'}
+                        : 'অ্যাডমিন সোর্স + ডেটা ZIP'}
                     </span>
                   </button>
                 </div>
@@ -7316,20 +7438,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="p-4 rounded-2xl border border-slate-200 bg-white flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
-                      ৩. সম্পূর্ণ ব্যাকআপ আর্কাইভ
+                      সম্পূর্ণ প্রজেক্ট আর্কাইভ
                     </div>
                     <div className="text-sm font-extrabold text-slate-900">
                       সব ফাইল একত্রে (.ZIP)
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      মাল্টি-পেজ প্রজেক্টের সমস্ত সোর্স ফাইল (<span className="font-mono-nums">/</span> + <span className="font-mono-nums">/office-admin</span>), PWA আইকন এবং সব লাইভ ডেটা একসাথে একটি কম্বাইন্ড আর্কাইভ হিসেবে সংরক্ষণ করুন।
+                      মূল মাল্টি-পেজ প্রজেক্ট (<span className="font-mono-nums">/</span> + <span className="font-mono-nums">/office-admin</span>), GitHub Actions এবং সব লাইভ ডেটা একসাথে সংরক্ষণ করুন।
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={Boolean(zipProgress)}
                     onClick={handleDownloadAllFilesZip}
-                    className="w-full h-11 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full h-10 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Archive className="w-4 h-4 text-emerald-700" />
                     <span>

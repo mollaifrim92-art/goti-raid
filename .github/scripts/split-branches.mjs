@@ -148,6 +148,7 @@ writeNetlifyToml(outUserDir, false);
 
 for (const pubRel of walkDir(path.join(rootDir, 'public'), 'public')) {
   if (pubRel === 'public/office-admin-manifest.json') continue;
+  if (pubRel.startsWith('public/downloads/')) continue;
   copyFileSafe(pubRel, outUserDir);
 }
 fs.writeFileSync(path.join(outUserDir, 'public/_redirects'), '/* /index.html 200\n');
@@ -178,6 +179,7 @@ writeNetlifyToml(outAdminDir, true);
 
 for (const pubRel of walkDir(path.join(rootDir, 'public'), 'public')) {
   if (pubRel.startsWith('public/assets/')) continue;
+  if (pubRel.startsWith('public/downloads/')) continue;
   copyFileSafe(pubRel, outAdminDir);
 }
 const adminManifestSrc = path.join(rootDir, 'public/office-admin-manifest.json');
