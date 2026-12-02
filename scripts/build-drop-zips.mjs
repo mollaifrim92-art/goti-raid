@@ -9,7 +9,7 @@ const userTree = path.join(rootDir, '.tmp-split-user');
 const adminTree = path.join(rootDir, '.tmp-split-admin');
 const downloadsDir = path.join(rootDir, 'public/downloads');
 
-const NETLIFY_STATIC_HEADERS = `/*
+const STATIC_HEADERS = `/*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-XSS-Protection: 1; mode=block
@@ -51,10 +51,14 @@ async function buildAndPack(treeDir, outZipPath, isAdmin) {
     fs.symlinkSync(rootNodeModules, nodeModulesLink, 'dir');
   }
 
-  execSync('npm run build', { cwd: treeDir, stdio: 'inherit' });
+  execSync('npm run build', {
+    cwd: treeDir,
+    stdio: 'inherit',
+    env: { ...process.env, SKIP_DIST_DOWNLOADS: 'true' },
+  });
 
   const distDir = path.join(treeDir, 'dist');
-  fs.writeFileSync(path.join(distDir, '_headers'), NETLIFY_STATIC_HEADERS);
+  fs.writeFileSync(path.join(distDir, '_headers'), STATIC_HEADERS);
   fs.writeFileSync(
     path.join(distDir, '_redirects'),
     isAdmin
@@ -71,6 +75,15 @@ async function buildAndPack(treeDir, outZipPath, isAdmin) {
     fs.rmSync(path.join(distDir, 'assets/aistudio'), { recursive: true, force: true });
   }
 
+  if (isAdmin) {
+    const builtUserZip = path.join(downloadsDir, 'user-rider-web-build.zip');
+    if (fs.existsSync(builtUserZip)) {
+      const adminDownloadsDir = path.join(distDir, 'downloads');
+      fs.mkdirSync(adminDownloadsDir, { recursive: true });
+      fs.copyFileSync(builtUserZip, path.join(adminDownloadsDir, 'user-rider-web-build.zip'));
+    }
+  }
+
   const zip = new JSZip();
   addDirToZip(zip, distDir);
   const buf = await zip.generateAsync({
@@ -81,15 +94,15 @@ async function buildAndPack(treeDir, outZipPath, isAdmin) {
 
   fs.mkdirSync(path.dirname(outZipPath), { recursive: true });
   fs.writeFileSync(outZipPath, buf);
-  console.log(`Generated static Netlify Drop ZIP: ${outZipPath} (${(buf.length / 1024 / 1024).toFixed(2)} MB)`);
+  console.log(`Generated static web build ZIP: ${outZipPath} (${(buf.length / 1024 / 1024).toFixed(2)} MB)`);
 }
 
 async function main() {
-  execSync(`node "${splitScript}"`, { cwd: rootDir, stdio: 'inherit' });
+  execSync(`node "${splitScript}" --no-downloads`, { cwd: rootDir, stdio: 'inherit' });
   fs.mkdirSync(downloadsDir, { recursive: true });
 
-  await buildAndPack(userTree, path.join(downloadsDir, 'user-rider-netlify-drop.zip'), false);
-  await buildAndPack(adminTree, path.join(downloadsDir, 'admin-office-netlify-drop.zip'), true);
+  await buildAndPack(userTree, path.join(downloadsDir, 'user-rider-web-build.zip'), false);
+  await buildAndPack(adminTree, path.join(downloadsDir, 'admin-office-web-build.zip'), true);
 
   fs.rmSync(userTree, { recursive: true, force: true });
   fs.rmSync(adminTree, { recursive: true, force: true });

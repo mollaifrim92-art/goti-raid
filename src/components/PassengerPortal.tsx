@@ -564,7 +564,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
         >
           <img
             src="/icon.png"
-            alt="GOTI RIDE"
+            alt="গতি রাইড"
             className="w-9 h-9 rounded-xl object-contain shrink-0"
           />
           <div className="min-w-0">

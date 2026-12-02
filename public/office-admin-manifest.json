@@ -1,8 +1,8 @@
 {
   "id": "/office-admin",
-  "name": "GOTI RIDE Office Admin",
-  "short_name": "GOTI Office",
-  "description": "গতি রাইড (GOTI RIDE) অফিস অ্যাডমিন কন্ট্রোল প্যানেল (Boss & Staff)",
+  "name": "গতি রাইড · অফিস অ্যাডমিন",
+  "short_name": "গতি রাইড",
+  "description": "গতি রাইড অফিস কন্ট্রোল প্যানেল।",
   "theme_color": "#0b5e43",
   "background_color": "#0b5e43",
   "display": "standalone",

@@ -4,6 +4,7 @@ import path from 'path';
 const rootDir = process.cwd();
 const outUserDir = path.resolve(rootDir, '.tmp-split-user');
 const outAdminDir = path.resolve(rootDir, '.tmp-split-admin');
+const skipDownloads = process.argv.includes('--no-downloads');
 
 const ADMIN_ONLY_SRC = new Set([
   'src/AdminApp.tsx',
@@ -179,7 +180,7 @@ writeNetlifyToml(outAdminDir, true);
 
 for (const pubRel of walkDir(path.join(rootDir, 'public'), 'public')) {
   if (pubRel.startsWith('public/assets/')) continue;
-  if (pubRel.startsWith('public/downloads/')) continue;
+  if (skipDownloads && pubRel.startsWith('public/downloads/')) continue;
   copyFileSafe(pubRel, outAdminDir);
 }
 const adminManifestSrc = path.join(rootDir, 'public/office-admin-manifest.json');

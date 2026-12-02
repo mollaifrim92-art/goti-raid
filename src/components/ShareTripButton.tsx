@@ -23,7 +23,7 @@ export const ShareTripButton: React.FC<ShareTripButtonProps> = ({ ride }) => {
     const safeDist = Number.isFinite(ride.distanceKm) ? ride.distanceKm : 0;
     const safeFare = Number.isFinite(ride.fare) ? ride.fare : 0;
     const lines = [
-      `গতি রাইড · Goti Ride লাইভ ট্রিপ তথ্য`,
+      `গতি রাইড · লাইভ ট্রিপ তথ্য`,
       `স্ট্যাটাস: ${STATUS_LABELS[ride.status]}`,
       `রুট: ${ride.pickup} → ${ride.dropoff} (${ride.zone}, ${safeDist.toFixed(1)} km)`,
       `গাড়ি: ${ride.vehicleType}${ride.driverVehicleNumber ? ` (${ride.driverVehicleNumber})` : ''}`,

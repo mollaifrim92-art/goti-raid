@@ -69,9 +69,9 @@ export default defineConfig(() => {
   const pwaManifest = isAdminOnly
     ? {
         id: '/',
-        name: 'GOTI RIDE Office Admin',
-        short_name: 'GOTI Office',
-        description: 'গতি রাইড (GOTI RIDE) অফিস অ্যাডমিন কন্ট্রোল প্যানেল (Boss & Staff)',
+        name: 'গতি রাইড · অফিস অ্যাডমিন',
+        short_name: 'গতি রাইড',
+        description: 'গতি রাইড অফিস কন্ট্রোল প্যানেল।',
         theme_color: '#0b5e43',
         background_color: '#0b5e43',
         display: 'standalone' as const,
@@ -86,9 +86,9 @@ export default defineConfig(() => {
       }
     : {
         id: '/',
-        name: 'GOTI RIDE',
-        short_name: 'GOTI RIDE',
-        description: 'গতি রাইড (GOTI RIDE) — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
+        name: 'গতি রাইড',
+        short_name: 'গতি রাইড',
+        description: 'গতি রাইড — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
         theme_color: '#0b5e43',
         background_color: '#0b5e43',
         display: 'standalone' as const,
@@ -103,10 +103,12 @@ export default defineConfig(() => {
       };
 
   const navigateFallbackDenylist = isUserOnly
-    ? [/^\/api\//, /^\/_redirects$/]
+    ? [/^\/api\//, /^\/_redirects$/, /^\/downloads\//, /\.zip$/i]
     : [
         /^\/api\//,
         /^\/_redirects$/,
+        /^\/downloads\//,
+        /\.zip$/i,
         /^\/office-admin/,
         /^\/office-admin\.html$/,
         /^\/office-admin-manifest\.json$/,
@@ -143,6 +145,10 @@ export default defineConfig(() => {
           navigateFallbackDenylist,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /^\/downloads\/.*\.zip$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -190,7 +196,7 @@ export default defineConfig(() => {
             return;
           }
 
-          if (isUserOnly || isAdminOnly) {
+          if (isUserOnly || process.env.SKIP_DIST_DOWNLOADS === 'true') {
             const distDownloads = path.resolve(distDir, 'downloads');
             if (fs.existsSync(distDownloads)) {
               fs.rmSync(distDownloads, {recursive: true, force: true});
@@ -217,7 +223,7 @@ export default defineConfig(() => {
           const builtAdminHtml = path.resolve(distDir, 'office-admin.html');
           if (fs.existsSync(builtAdminHtml)) {
             if (isAdminOnly) {
-              // Promote office-admin.html as root index.html for standalone Admin Netlify deploys
+              // Promote office-admin.html as root index.html for standalone Admin deploys
               fs.copyFileSync(builtAdminHtml, path.resolve(distDir, 'index.html'));
               fs.writeFileSync(
                 path.resolve(distDir, '_redirects'),

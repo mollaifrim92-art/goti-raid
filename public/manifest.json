@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "GOTI RIDE",
-  "short_name": "GOTI RIDE",
-  "description": "গতি রাইড (GOTI RIDE) — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।",
+  "name": "গতি রাইড",
+  "short_name": "গতি রাইড",
+  "description": "গতি রাইড — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।",
   "theme_color": "#0b5e43",
   "background_color": "#0b5e43",
   "display": "standalone",

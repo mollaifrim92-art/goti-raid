@@ -140,9 +140,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'GOTI RIDE',
-          short_name: 'GOTI RIDE',
-          description: 'গতি রাইড (GOTI RIDE) — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
+          name: 'গতি রাইড',
+          short_name: 'গতি রাইড',
+          description: 'গতি রাইড — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
           theme_color: '#0b5e43',
           background_color: '#0b5e43',
           display: 'standalone',
@@ -294,17 +294,17 @@ function buildAdminStandaloneHtml(): string {
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="GOTI RIDE Office" />
+    <meta name="apple-mobile-web-app-title" content="গতি রাইড" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
     <link rel="shortcut icon" type="image/png" href="/favicon.png" />
-    <title>গতি রাইড · অফিস অ্যাডমিন প্যানেল (Boss &amp; Staff)</title>
+    <title>গতি রাইড · অফিস অ্যাডমিন</title>
     <meta
       name="description"
-      content="গতি রাইড (GOTI RIDE) অফিস কন্ট্রোল প্যানেল — শুধুমাত্র অনুমোদিত অফিস বস ও স্টাফদের জন্য।"
+      content="গতি রাইড অফিস কন্ট্রোল প্যানেল — অনুমোদিত অফিস বস ও স্টাফদের জন্য।"
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -341,9 +341,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'GOTI RIDE Office Admin',
-          short_name: 'GOTI Office',
-          description: 'গতি রাইড (GOTI RIDE) অফিস অ্যাডমিন কন্ট্রোল প্যানেল (Boss & Staff)',
+          name: 'গতি রাইড · অফিস অ্যাডমিন',
+          short_name: 'গতি রাইড',
+          description: 'গতি রাইড অফিস কন্ট্রোল প্যানেল।',
           theme_color: '#0b5e43',
           background_color: '#0b5e43',
           display: 'standalone',
@@ -411,6 +411,11 @@ async function addBinaryAssetsToZip(
     try {
       const res = await fetch(assetUrl);
       if (res.ok) {
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        const isBinaryAsset = /\.(png|jpg|jpeg|svg|ico|webp)$/i.test(assetUrl);
+        if (isBinaryAsset && contentType.includes('text/html')) {
+          continue;
+        }
         const buf = await res.arrayBuffer();
         const cleanPath = assetUrl.replace(/^\//, '');
         zip.file(`${targetPrefix}${cleanPath}`, buf);
@@ -497,7 +502,7 @@ function appendAllDataSnapshotsToZip(zip: JSZip, input: BundleZipInput, dateStam
     JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
-        appName: 'GOTI RIDE Office Admin (গতি রাইড)',
+        appName: 'গতি রাইড · অফিস অ্যাডমিন',
         summary: {
           totalPassengers: users.length,
           totalDrivers: drivers.length,
@@ -741,8 +746,8 @@ function appendAllDataSnapshotsToZip(zip: JSZip, input: BundleZipInput, dateStam
     JSON.stringify(
       {
         appInfo: {
-          name: 'GOTI RIDE Admin',
-          banglaName: 'গতি রাইড · অফিস অ্যাডমিন প্যানেল',
+          name: 'গতি রাইড · অফিস অ্যাডমিন',
+          banglaName: 'গতি রাইড · অফিস অ্যাডমিন',
           version: '1.0.0',
           themeColor: '#0b5e43',
           liveUrl: typeof window !== 'undefined' ? window.location.origin : '',
@@ -783,8 +788,8 @@ function triggerZipDownload(blob: Blob, filename: string) {
 }
 
 /**
- * 1. Standalone User (Passenger) + Rider (Driver) Netlify ZIP
- *    - Extract to a folder and deploy directly to Netlify (`npm run build` -> `dist`)
+ * 1. Standalone User (Passenger) + Rider (Driver) Source ZIP
+ *    - Extract to a folder and build/deploy anywhere (`npm run build` -> `dist`)
  *    - Contains ZERO Admin code or routes.
  */
 export async function generateAndDownloadUserRiderZip(
@@ -792,7 +797,7 @@ export async function generateAndDownloadUserRiderZip(
 ): Promise<{ fileCount: number; filename: string }> {
   const zip = new JSZip();
   const dateStamp = new Date().toISOString().slice(0, 10);
-  const filename = `goti-ride-user-rider-netlify-${dateStamp}.zip`;
+  const filename = `goti-ride-user-rider-source-${dateStamp}.zip`;
   let fileCount = 0;
 
   if (!SOURCE_FILE_LOADERS['/src/App.tsx']) {
@@ -833,7 +838,7 @@ export async function generateAndDownloadUserRiderZip(
     onProgress?.(pct, `যাত্রী ও রাইডার ফাইল যুক্ত হচ্ছে (${fileCount})...`);
   }
 
-  // Clean standalone Netlify & build configuration (User + Rider ONLY)
+  // Standalone hosting & build configuration (User + Rider ONLY)
   zip.file('.gitignore', DEFAULT_GITIGNORE);
   zip.file('vite.config.ts', buildUserRiderViteConfig());
   zip.file('netlify.toml', buildUserRiderNetlifyToml());
@@ -841,16 +846,16 @@ export async function generateAndDownloadUserRiderZip(
   zip.file('firebase.json', buildUserRiderFirebaseJson());
   zip.file('public/_redirects', '/* /index.html 200\n');
   zip.file(
-    'NETLIFY-DEPLOY-GUIDE.txt',
-    `গতি রাইড (GOTI RIDE) — যাত্রী ও রাইডার অ্যাপ (User & Rider Standalone)
-====================================================================
+    'DEPLOY-GUIDE.txt',
+    `গতি রাইড — যাত্রী ও রাইডার অ্যাপ (User & Rider Standalone)
+==========================================================
 ১. এই ZIP ফাইলটি Extract (আনজিপ) করুন।
 ২. এখানে শুধুমাত্র যাত্রী (Passenger) ও রাইডার (Driver) অ্যাপ রয়েছে—অ্যাডমিন প্যানেলের কোনো কোড নেই।
-৩. Netlify-তে পাবলিশ করার নিয়ম:
-   - GitHub-এ ফোল্ডারটি পুশ করে Netlify-তে Connect করুন (অথবা টার্মিনালে "npm install && npm run build" চালিয়ে "dist" ফোল্ডারটি Netlify Drop-এ আপলোড করুন)।
+৩. বিল্ড ও পাবলিশ করার নিয়ম:
+   - GitHub-এ ফোল্ডারটি পুশ করে আপনার হোস্টিংয়ে Connect করুন অথবা টার্মিনালে "npm install && npm run build" চালিয়ে "dist" ফোল্ডার আপলোড করুন।
    - Build command: npm run build
    - Publish directory: dist
-৪. পাবলিশ হওয়ার পর Firebase Console -> Authentication -> Settings -> Authorized domains-এ আপনার Netlify ডোমেইন নাম যুক্ত করুন।
+৪. পাবলিশ হওয়ার পর Firebase Console -> Authentication -> Settings -> Authorized domains-এ আপনার নতুন ডোমেইন নাম যুক্ত করুন।
 `
   );
   fileCount += 7;
@@ -873,7 +878,7 @@ export async function generateAndDownloadUserRiderZip(
   );
   fileCount += await addSrcAssetsToZip(zip);
 
-  onProgress?.(78, 'যাত্রী ও রাইডার Netlify ZIP তৈরি হচ্ছে...');
+  onProgress?.(78, 'যাত্রী ও রাইডার সোর্স ZIP তৈরি হচ্ছে...');
   const blob = await zip.generateAsync(
     { type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } },
     (meta) => {
@@ -889,8 +894,8 @@ export async function generateAndDownloadUserRiderZip(
 
 /**
  * 2. Standalone Office Admin Panel (Boss & Staff) + Complete Live Data ZIP
- *    - Extract to a folder and deploy directly to its own Netlify URL (`npm run build` -> `dist`)
- *    - Includes ALL live data backups (CSV + JSON) across all 8 collections.
+ *    - Extract to a folder and deploy directly to its own URL (`npm run build` -> `dist`)
+ *    - Includes ALL live data backups (CSV + JSON) across all collections.
  */
 export async function generateAndDownloadAdminStandaloneZip(
   input: BundleZipInput
@@ -898,7 +903,7 @@ export async function generateAndDownloadAdminStandaloneZip(
   const { onProgress } = input;
   const zip = new JSZip();
   const dateStamp = new Date().toISOString().slice(0, 10);
-  const filename = `goti-ride-admin-office-netlify-${dateStamp}.zip`;
+  const filename = `goti-ride-admin-office-source-${dateStamp}.zip`;
   let fileCount = 0;
 
   onProgress?.(10, 'অফিস অ্যাডমিন প্যানেলের সোর্স ফাইল সংগ্রহ করা হচ্ছে...');
@@ -934,7 +939,7 @@ export async function generateAndDownloadAdminStandaloneZip(
     onProgress?.(pct, `অ্যাডমিন সোর্স ফাইল যুক্ত হচ্ছে (${fileCount})...`);
   }
 
-  // Standalone Office Admin Entry & Netlify/Vercel/Firebase configs
+  // Standalone Office Admin Entry & universal static hosting configs
   const adminHtml = buildAdminStandaloneHtml();
   zip.file('.gitignore', DEFAULT_GITIGNORE);
   zip.file('index.html', adminHtml);
@@ -945,16 +950,16 @@ export async function generateAndDownloadAdminStandaloneZip(
   zip.file('firebase.json', buildUserRiderFirebaseJson());
   zip.file('public/_redirects', '/office-admin /index.html 200\n/office-admin/ /index.html 200\n/* /index.html 200\n');
   zip.file(
-    'NETLIFY-DEPLOY-GUIDE.txt',
-    `গতি রাইড (GOTI RIDE) — অফিস অ্যাডমিন প্যানেল (Boss & Staff Standalone)
-==========================================================================
+    'DEPLOY-GUIDE.txt',
+    `গতি রাইড — অফিস অ্যাডমিন প্যানেল (Boss & Staff Standalone)
+==========================================================
 ১. এই ZIP ফাইলটি Extract (আনজিপ) করুন।
 ২. এখানে শুধুমাত্র অফিস বস ও স্টাফদের অ্যাডমিন প্যানেল + সব গুরুত্বপূর্ণ লাইভ ডেটাবেস ব্যাকআপ ("data-snapshots/") রয়েছে।
-৩. নতুন আলাদা Netlify সাইটে পাবলিশ করার নিয়ম:
-   - GitHub-এ পুশ করে Netlify-তে Connect করুন (অথবা "npm install && npm run build" চালিয়ে "dist" ফোল্ডারটি Netlify Drop-এ দিন)।
+৩. নতুন আলাদা সাইটে পাবলিশ করার নিয়ম:
+   - GitHub-এ পুশ করে আপনার হোস্টিংয়ে Connect করুন অথবা "npm install && npm run build" চালিয়ে "dist" ফোল্ডার আপলোড করুন।
    - Build command: npm run build
    - Publish directory: dist
-৪. অবশ্যই Firebase Console -> Authentication -> Settings -> Authorized domains-এ এই নতুন Admin Netlify ডোমেইন নাম যুক্ত করুন, তাহলে বস ও স্টাফদের Google লগইন কাজ করবে।
+৪. অবশ্যই Firebase Console -> Authentication -> Settings -> Authorized domains-এ এই নতুন Admin ডোমেইন নাম যুক্ত করুন, তাহলে বস ও স্টাফদের Google লগইন কাজ করবে।
 ৫. যেকোনো সময় আপনার প্রোজেক্টের সব যাত্রী, রাইডার, রাইড, ভাড়া, জোন, লোকেশন, ওয়ালেট, কমিশন ও স্টাফ ডেটা "data-snapshots/" ফোল্ডারে CSV ও JSON আকারে পাবেন।
 `
   );
@@ -1110,24 +1115,50 @@ export async function generateAndDownloadAllFilesZip(
   return { fileCount, filename };
 }
 
-async function downloadPrebuiltNetlifyDropZip(
+function isZipMagicBuffer(buf: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(buf);
+  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+}
+
+async function fetchValidZipBuffer(assetUrl: string): Promise<ArrayBuffer> {
+  const candidates = [assetUrl, `${assetUrl}?v=${Date.now()}`];
+  let lastStatus = 0;
+  let gotHtml = false;
+
+  for (const url of candidates) {
+    const res = await fetch(url, { cache: 'no-store' });
+    lastStatus = res.status;
+    if (!res.ok) continue;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const buf = await res.arrayBuffer();
+    if (!contentType.includes('text/html') && isZipMagicBuffer(buf)) {
+      return buf;
+    }
+    gotHtml = true;
+  }
+
+  if (gotHtml) {
+    throw new Error(
+      'এই ডোমেইনে সরাসরি স্ট্যাটিক ZIP ফাইল পাওয়া যায়নি (সার্ভার HTML পেজ দিয়েছে)। অনুগ্রহ করে প্রজেক্ট আপডেট/পুনরায় পাবলিশ করুন অথবা নিচের সোর্স কোড ZIP বাটন ব্যবহার করুন।'
+    );
+  }
+  throw new Error(
+    `প্যাকেজ ফাইল পাওয়া যায়নি (${lastStatus || 'network'})। নিচের সোর্স কোড ZIP ব্যবহার করে npm run build চালিয়ে dist আপলোড করুন।`
+  );
+}
+
+async function downloadPrebuiltWebBuildZip(
   assetUrl: string,
   targetFilename: string,
   labelBn: string,
   onProgress?: (percent: number, stage: string) => void
 ): Promise<{ fileCount: number; filename: string }> {
-  onProgress?.(20, `${labelBn} Netlify Drop প্যাকেজ ডাউনলোড হচ্ছে...`);
-  const res = await fetch(assetUrl, { cache: 'no-store' });
-  if (!res.ok) {
-    throw new Error(
-      `প্যাকেজ ফাইল পাওয়া যায়নি (${res.status})। সোর্স কোড ZIP ব্যবহার করে npm run build চালিয়ে dist আপলোড করুন।`
-    );
-  }
+  onProgress?.(20, `${labelBn} ওয়েব বিল্ড প্যাকেজ ডাউনলোড হচ্ছে...`);
+  const buf = await fetchValidZipBuffer(assetUrl);
   onProgress?.(60, 'স্ট্যাটিক ফাইল যাচাই করা হচ্ছে...');
-  const buf = await res.arrayBuffer();
   const parsed = await JSZip.loadAsync(buf);
   if (!parsed.file('index.html')) {
-    throw new Error('অকার্যকর Netlify Drop বান্ডেল পাওয়া গেছে।');
+    throw new Error('অকার্যকর ওয়েব বিল্ড বান্ডেল পাওয়া গেছে।');
   }
   const fileCount = Object.values(parsed.files).filter((f) => !f.dir).length;
   onProgress?.(100, 'ডাউনলোড শুরু হয়েছে!');
@@ -1136,32 +1167,32 @@ async function downloadPrebuiltNetlifyDropZip(
 }
 
 /**
- * 4. Pre-Built Static Netlify Drop ZIP (User + Rider ONLY)
- *    - Extract & drag-and-drop directly onto app.netlify.com/drop (NO npm run build needed)
+ * 4. Pre-Built Static Web Build ZIP (User + Rider ONLY)
+ *    - Extract & upload directly to any static web host (NO npm run build needed)
  */
-export async function generateAndDownloadUserRiderNetlifyDropZip(
+export async function generateAndDownloadUserRiderWebBuildZip(
   onProgress?: (percent: number, stage: string) => void
 ): Promise<{ fileCount: number; filename: string }> {
   const dateStamp = new Date().toISOString().slice(0, 10);
-  return downloadPrebuiltNetlifyDropZip(
-    '/downloads/user-rider-netlify-drop.zip',
-    `goti-ride-user-rider-netlify-drop-${dateStamp}.zip`,
+  return downloadPrebuiltWebBuildZip(
+    '/downloads/user-rider-web-build.zip',
+    `goti-ride-user-rider-web-build-${dateStamp}.zip`,
     'যাত্রী ও রাইডার',
     onProgress
   );
 }
 
 /**
- * 5. Pre-Built Static Netlify Drop ZIP (Office Admin ONLY)
- *    - Extract & drag-and-drop directly onto app.netlify.com/drop (NO npm run build needed)
+ * 5. Pre-Built Static Web Build ZIP (Office Admin ONLY)
+ *    - Extract & upload directly to any static web host (NO npm run build needed)
  */
-export async function generateAndDownloadAdminNetlifyDropZip(
+export async function generateAndDownloadAdminWebBuildZip(
   onProgress?: (percent: number, stage: string) => void
 ): Promise<{ fileCount: number; filename: string }> {
   const dateStamp = new Date().toISOString().slice(0, 10);
-  return downloadPrebuiltNetlifyDropZip(
-    '/downloads/admin-office-netlify-drop.zip',
-    `goti-ride-admin-office-netlify-drop-${dateStamp}.zip`,
+  return downloadPrebuiltWebBuildZip(
+    '/downloads/admin-office-web-build.zip',
+    `goti-ride-admin-office-web-build-${dateStamp}.zip`,
     'অফিস অ্যাডমিন',
     onProgress
   );

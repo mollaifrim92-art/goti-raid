@@ -18,7 +18,7 @@ export const PWAInstallButton: React.FC = () => {
         className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs transition-colors cursor-pointer"
       >
         <Download className="w-3.5 h-3.5" />
-        <span>অ্যাপ ইনস্টল করুন</span>
+        <span>গতি রাইড ইনস্টল করুন</span>
       </button>
     );
   }
@@ -40,7 +40,7 @@ export const PWAInstallButton: React.FC = () => {
             <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 p-5 shadow-xl space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-slate-900">
-                  iPhone / iPad-এ ইনস্টল করুন
+                  iPhone / iPad-এ গতি রাইড ইনস্টল করুন
                 </h3>
                 <button
                   type="button"
@@ -59,7 +59,7 @@ export const PWAInstallButton: React.FC = () => {
                   নিচে স্ক্রল করে <strong>Add to Home Screen</strong> নির্বাচন করুন।
                 </li>
                 <li>
-                  উপরে <strong>Add</strong> চাপলেই Goti Ride অ্যাপ ইনস্টল হবে।
+                  উপরে <strong>Add</strong> চাপলেই <strong>গতি রাইড</strong> অ্যাপ ইনস্টল হবে।
                 </li>
               </ol>
               <button

@@ -51,19 +51,19 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         </div>
       </div>
 
-      {/* Centered GOTI RIDE Logo Hero */}
+      {/* Centered Logo Hero */}
       <div className="relative z-10 flex flex-col items-center text-center gap-4 my-auto">
         <div className="w-44 h-44 sm:w-48 sm:h-48 rounded-[2.2rem] p-1 bg-white/10 shadow-2xl shadow-black/40 ring-1 ring-white/20 flex items-center justify-center">
           <img
             src="/icon.png"
-            alt="GOTI RIDE · গতি রাইড লোগো"
+            alt="গতি রাইড লোগো"
             className="w-full h-full object-contain rounded-[1.95rem] select-none"
           />
         </div>
 
         <div className="space-y-1.5 max-w-[260px]">
           <h1 className="text-2xl font-extrabold tracking-tight text-white">
-            গতি রাইড · GOTI RIDE
+            গতি রাইড
           </h1>
           <p className="text-xs font-medium text-emerald-100/90 leading-relaxed">
             ভ্যান, ইজিবাইক, মটরবাইক, প্রাইভেট কার ও এ্যাম্বুলেন্স — হাতের মুঠোয় নিরাপদ যাত্রা

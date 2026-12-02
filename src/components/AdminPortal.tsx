@@ -111,10 +111,10 @@ import {
   downloadTextFile,
 } from '../utils/exportUtils';
 import {
-  generateAndDownloadAdminNetlifyDropZip,
   generateAndDownloadAdminStandaloneZip,
+  generateAndDownloadAdminWebBuildZip,
   generateAndDownloadAllFilesZip,
-  generateAndDownloadUserRiderNetlifyDropZip,
+  generateAndDownloadUserRiderWebBuildZip,
   generateAndDownloadUserRiderZip,
 } from '../utils/zipExport';
 import {
@@ -1139,7 +1139,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (raw.includes('auth/unauthorized-domain')) {
       const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
       const activeProject = firebaseConfig?.projectId || 'gen-lang-client-0742652011';
-      return `এই ডোমেইনটি (${currentHost || 'Netlify ডোমেইন'}) Firebase প্রজেক্ট "${activeProject}"-এ অনুমোদিত নয় (auth/unauthorized-domain)। নিচের লিংক থেকে Authorized domains-এ এই ডোমেইনটি যুক্ত করুন।`;
+      return `এই ডোমেইনটি (${currentHost || 'বর্তমান ডোমেইন'}) Firebase প্রজেক্ট "${activeProject}"-এ অনুমোদিত নয় (auth/unauthorized-domain)। নিচের লিংক থেকে Authorized domains-এ এই ডোমেইনটি যুক্ত করুন।`;
     }
     if (raw.includes('auth/popup-blocked')) {
       return 'ব্রাউজার Google সাইন-ইন পপ-আপ ব্লক করেছে। অনুগ্রহ করে পপ-আপ অনুমতি দিন এবং "Google অফিস যাচাই করুন" বাটনে ক্লিক করুন।';
@@ -2346,7 +2346,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (!ensureAdminSession()) return;
     downloadJsonFile(`goti-ride-full-backup-${dateStamp()}.json`, {
       exportedAt: new Date().toISOString(),
-      appName: 'গতি রাইড (Goti Ride)',
+      appName: 'গতি রাইড',
       summary: {
         ...stats,
         totalLocations: locations.length,
@@ -2366,49 +2366,69 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     showExportToast('সম্পূর্ণ ডাটাবেস ব্যাকআপ JSON ডাউনলোড হয়েছে।');
   }
 
-  async function handleDownloadUserRiderNetlifyDropZip() {
+  async function handleDownloadUserRiderWebBuildZip() {
     if (!ensureAdminSession()) return;
     if (zipProgress) return;
-    setZipProgress({ percent: 15, stage: 'Netlify Drop (যাত্রী ও রাইডার) প্রস্তুত হচ্ছে...' });
+    setZipProgress({ percent: 15, stage: 'যাত্রী ও রাইডার ওয়েব বিল্ড প্রস্তুত হচ্ছে...' });
     try {
-      const { fileCount, filename } = await generateAndDownloadUserRiderNetlifyDropZip(
+      const { fileCount, filename } = await generateAndDownloadUserRiderWebBuildZip(
         (percent, stage) => {
           setZipProgress({ percent, stage });
         }
       );
       showExportToast(
-        `${filename} ডাউনলোড হয়েছে (${fileCount} টি বিল্ড ফাইল · Extract করে সরাসরি Netlify Drop-এ দিন)।`
+        `${filename} ডাউনলোড হয়েছে (${fileCount} টি বিল্ড ফাইল · Extract করে ওয়েব সার্ভারে আপলোড করুন)।`
       );
     } catch (err) {
       showExportToast(
         err instanceof Error
-          ? `Netlify Drop ZIP ব্যর্থ: ${err.message}`
-          : 'Netlify Drop ZIP ডাউনলোড করা যায়নি।'
+          ? `ওয়েব বিল্ড ZIP ব্যর্থ: ${err.message}`
+          : 'যাত্রী ও রাইডার ওয়েব বিল্ড ZIP ডাউনলোড করা যায়নি।'
       );
     } finally {
       setTimeout(() => setZipProgress(null), 1200);
     }
   }
 
-  async function handleDownloadAdminNetlifyDropZip() {
+  async function handleDownloadAdminWebBuildZip() {
     if (!ensureAdminSession()) return;
     if (zipProgress) return;
-    setZipProgress({ percent: 15, stage: 'Netlify Drop (অফিস অ্যাডমিন) প্রস্তুত হচ্ছে...' });
+    setZipProgress({ percent: 15, stage: 'অফিস অ্যাডমিন ওয়েব বিল্ড প্রস্তুত হচ্ছে...' });
     try {
-      const { fileCount, filename } = await generateAndDownloadAdminNetlifyDropZip(
+      const { fileCount, filename } = await generateAndDownloadAdminWebBuildZip(
         (percent, stage) => {
           setZipProgress({ percent, stage });
         }
       );
       showExportToast(
-        `${filename} ডাউনলোড হয়েছে (${fileCount} টি বিল্ড ফাইল · Extract করে আলাদা Netlify Drop-এ দিন)।`
+        `${filename} ডাউনলোড হয়েছে (${fileCount} টি বিল্ড ফাইল · Extract করে আলাদা অ্যাডমিন হোস্টিংয়ে আপলোড করুন)।`
       );
-    } catch (err) {
-      showExportToast(
-        err instanceof Error
-          ? `Netlify Drop ZIP ব্যর্থ: ${err.message}`
-          : 'অফিস অ্যাডমিন Netlify Drop ZIP ডাউনলোড করা যায়নি।'
-      );
+    } catch {
+      try {
+        setZipProgress({ percent: 25, stage: 'ব্রাউজার থেকে অফিস অ্যাডমিন ও ডেটা ZIP তৈরি হচ্ছে...' });
+        const { fileCount, filename } = await generateAndDownloadAdminStandaloneZip({
+          users,
+          drivers,
+          rides,
+          faresZones,
+          locations,
+          walletTopUps,
+          commissionPayments,
+          staffAccounts,
+          onProgress: (percent, stage) => {
+            setZipProgress({ percent, stage });
+          },
+        });
+        showExportToast(
+          `${filename} ডাউনলোড হয়েছে (${fileCount} টি ফাইল ও সব লাইভ ডেটা ব্যাকআপ)।`
+        );
+      } catch (err) {
+        showExportToast(
+          err instanceof Error
+            ? `ওয়েব বিল্ড ZIP ব্যর্থ: ${err.message}`
+            : 'অফিস অ্যাডমিন ওয়েব বিল্ড ZIP ডাউনলোড করা যায়নি।'
+        );
+      }
     } finally {
       setTimeout(() => setZipProgress(null), 1200);
     }
@@ -2423,7 +2443,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setZipProgress({ percent, stage });
       });
       showExportToast(
-        `${filename} ডাউনলোড হয়েছে (${fileCount} টি ফাইল · Extract করে Netlify-তে পাবলিশ করুন)।`
+        `${filename} ডাউনলোড হয়েছে (${fileCount} টি ফাইল · Extract করে বিল্ড ও পাবলিশ করুন)।`
       );
     } catch (err) {
       showExportToast(
@@ -2496,9 +2516,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (!ensureAdminSession()) return;
     downloadJsonFile(`goti-ride-publish-config-${dateStamp()}.json`, {
       appInfo: {
-        name: 'GOTI RIDE',
+        name: 'গতি রাইড',
         banglaName: 'গতি রাইড',
-        shortName: 'GOTI RIDE',
+        shortName: 'গতি রাইড',
         suggestedAndroidPackageId: 'com.gotiride.app',
         version: '1.0.0',
         themeColor: '#0b5e43',
@@ -2560,9 +2580,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (filename === 'manifest.json') {
         downloadJsonFile('manifest.json', {
           id: '/',
-          name: 'GOTI RIDE',
-          short_name: 'GOTI RIDE',
-          description: 'গতি রাইড (GOTI RIDE) — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
+          name: 'গতি রাইড',
+          short_name: 'গতি রাইড',
+          description: 'গতি রাইড — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
           theme_color: '#0b5e43',
           background_color: '#0b5e43',
           display: 'standalone',
@@ -3038,12 +3058,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         <div className="flex items-center gap-3 mb-6">
           <img
             src="/icon.png"
-            alt="GOTI RIDE"
+            alt="গতি রাইড"
             className="w-11 h-11 rounded-2xl object-contain shrink-0 shadow-xs"
           />
           <div>
             <h2 className="text-xl font-bold text-slate-900">অ্যাডমিন প্যানেল · Admin</h2>
-            <p className="text-xs text-slate-500">গতি রাইড (GOTI RIDE) সেন্ট্রাল কন্ট্রোল</p>
+            <p className="text-xs text-slate-500">গতি রাইড সেন্ট্রাল কন্ট্রোল</p>
           </div>
         </div>
 
@@ -3141,7 +3161,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         <div className="flex items-center gap-3">
           <img
             src="/icon.png"
-            alt="GOTI RIDE"
+            alt="গতি রাইড"
             className="w-10 h-10 rounded-xl object-contain shrink-0 shadow-xs"
           />
           <div>
@@ -3195,26 +3215,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <button
             type="button"
             disabled={Boolean(zipProgress)}
-            onClick={handleDownloadUserRiderNetlifyDropZip}
+            onClick={handleDownloadUserRiderWebBuildZip}
             className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-            title="Extract করে সরাসরি Netlify Drop-এ আপলোডের জন্য রেডি স্ট্যাটিক বান্ডেল"
+            title="Extract করে সরাসরি ওয়েব সার্ভারে আপলোডের জন্য রেডি স্ট্যাটিক বান্ডেল"
           >
             <Archive className="w-3.5 h-3.5" />
             <span>
-              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'যাত্রী-রাইডার Netlify (.ZIP)'}
+              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'যাত্রী-রাইডার বিল্ড (.ZIP)'}
             </span>
           </button>
 
           <button
             type="button"
             disabled={Boolean(zipProgress)}
-            onClick={handleDownloadAdminNetlifyDropZip}
+            onClick={handleDownloadAdminWebBuildZip}
             className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-            title="Extract করে আলাদা অ্যাডমিন Netlify Drop-এ আপলোডের জন্য রেডি স্ট্যাটিক বান্ডেল"
+            title="Extract করে আলাদা অ্যাডমিন হোস্টিংয়ে আপলোডের জন্য রেডি স্ট্যাটিক বান্ডেল"
           >
             <Archive className="w-3.5 h-3.5 text-emerald-400" />
             <span>
-              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'অ্যাডমিন Netlify (.ZIP)'}
+              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'অ্যাডমিন বিল্ড (.ZIP)'}
             </span>
           </button>
 
@@ -7331,16 +7351,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* 6. EXPORT & APP PUBLISH CENTER */}
         {tab === 'publish' && (
           <div className="space-y-6">
-            {/* 1. Zero-Build Pre-Built Netlify Drop Ready Bundles */}
+            {/* 1. Zero-Build Pre-Built Static Web Hosting Bundles */}
             <section className="space-y-3">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                   <Rocket className="w-4 h-4 text-emerald-700" />
-                  <span>সরাসরি Netlify Drop-এ পাবলিশ (.ZIP — কোন Build লাগবে না)</span>
+                  <span>সরাসরি হোস্টিং রেডি ওয়েব বিল্ড (.ZIP — কোন Build ছাড়াই)</span>
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  কোনো টার্মিনাল বা <span className="font-mono-nums">npm run build</span> ছাড়াই নিচের ZIP Extract করে পাওয়া ফোল্ডারটি সরাসরি{' '}
-                  <span className="font-mono-nums font-semibold">app.netlify.com/drop</span>-এ ছেড়ে দিলেই লাইভ হয়ে যাবে (Build failed exit code 2 এরর আর হবে না)।
+                  কোনো টার্মিনাল বা <span className="font-mono-nums">npm run build</span> ছাড়াই নিচের ZIP Extract করে পাওয়া ফোল্ডারটি যেকোনো স্ট্যাটিক ওয়েব হোস্টিংয়ে আপলোড করলেই গতি রাইড সরাসরি লাইভ হয়ে যাবে।
                 </p>
               </div>
 
@@ -7348,26 +7367,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="p-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50/80 flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-bold">
-                      ১. সরাসরি Netlify Drop রেডি (পাবলিক)
+                      ১. সরাসরি হোস্টিং রেডি (পাবলিক)
                     </div>
                     <div className="text-sm font-extrabold text-emerald-950">
-                      যাত্রী ও রাইডার — Netlify Drop (.ZIP)
+                      যাত্রী ও রাইডার — ওয়েব বিল্ড (.ZIP)
                     </div>
                     <p className="text-xs text-emerald-900/90 leading-relaxed">
-                      আগে থেকেই কম্পাইল করা রেডি <span className="font-mono-nums font-semibold">dist</span> ফাইল — অ্যাডমিনের কোনো অংশ নেই। Extract করে পুরো ফোল্ডারটি Netlify Drop-এ ড্র্যাগ করুন।
+                      আগে থেকেই কম্পাইল করা রেডি <span className="font-mono-nums font-semibold">dist</span> ফাইল — অ্যাডমিনের কোনো অংশ নেই। Extract করে পুরো ফোল্ডারটি আপনার ওয়েব সার্ভারে আপলোড করুন।
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={Boolean(zipProgress)}
-                    onClick={handleDownloadUserRiderNetlifyDropZip}
+                    onClick={handleDownloadUserRiderWebBuildZip}
                     className="w-full h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
                   >
                     <Rocket className="w-4 h-4" />
                     <span>
                       {zipProgress
                         ? `ডাউনলোড হচ্ছে (${zipProgress.percent}%)...`
-                        : 'যাত্রী ও রাইডার Netlify Drop ZIP ডাউনলোড'}
+                        : 'যাত্রী ও রাইডার বিল্ড ZIP ডাউনলোড'}
                     </span>
                   </button>
                 </div>
@@ -7375,26 +7394,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="p-4 rounded-2xl border-2 border-slate-900 bg-slate-900 text-white flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
-                      ২. সরাসরি Netlify Drop রেডি (অফিস প্রাইভেট)
+                      ২. সরাসরি হোস্টিং রেডি (অফিস প্রাইভেট)
                     </div>
                     <div className="text-sm font-extrabold text-white">
-                      অফিস অ্যাডমিন — Netlify Drop (.ZIP)
+                      অফিস অ্যাডমিন — ওয়েব বিল্ড (.ZIP)
                     </div>
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      আগে থেকেই কম্পাইল করা শুধু অফিস বস ও স্টাফদের প্যানেল। Extract করে আলাদা Netlify সাইটে ড্র্যাগ করুন — Firebase থেকে সব লাইভ ডেটা নিয়ন্ত্রণ করতে পারবেন।
+                      আগে থেকেই কম্পাইল করা শুধু অফিস বস ও স্টাফদের প্যানেল। Extract করে আলাদা অ্যাডমিন ডোমেইনে আপলোড করুন — Firebase থেকে সব লাইভ ডেটা নিয়ন্ত্রণ করতে পারবেন।
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={Boolean(zipProgress)}
-                    onClick={handleDownloadAdminNetlifyDropZip}
+                    onClick={handleDownloadAdminWebBuildZip}
                     className="w-full h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
                   >
                     <Rocket className="w-4 h-4" />
                     <span>
                       {zipProgress
                         ? `ডাউনলোড হচ্ছে (${zipProgress.percent}%)...`
-                        : 'অফিস অ্যাডমিন Netlify Drop ZIP ডাউনলোড'}
+                        : 'অফিস অ্যাডমিন বিল্ড ZIP ডাউনলোড'}
                     </span>
                   </button>
                 </div>
@@ -7409,7 +7428,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <span>সোর্স কোড ও সম্পূর্ণ ডেটা ব্যাকআপ (.ZIP) · Source &amp; Full Data Backups</span>
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  GitHub-এ কোড রাখা বা Netlify Git Connect (<span className="font-mono-nums">npm run build</span>) এবং অফলাইনে সব ডেটা ব্যাকআপ রাখার জন্য নিচের সোর্স ZIP ডাউনলোড করুন (সরাসরি Netlify Drop-এ দিলে কাজ করবে না, তার জন্য উপরের Netlify Drop বাটন ব্যবহার করুন)।
+                  GitHub-এ কোড রাখা, কাস্টম বিল্ড (<span className="font-mono-nums">npm run build</span>) এবং অফলাইনে সব ডেটা ব্যাকআপ রাখার জন্য নিচের সোর্স ZIP ডাউনলোড করুন (কোনো বিল্ড ছাড়া সরাসরি স্ট্যাটিক হোস্টিংয়ে দিতে উপরের রেডি বিল্ড বাটন ব্যবহার করুন)।
                 </p>
               </div>
 
@@ -7778,7 +7797,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   অ্যাপ পাবলিশ করার ফাইল ও ডেটা · App Publish & Store Package
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Play Store (TWA/APK), Firebase Hosting বা PWABuilder-এ অ্যাপ পাবলিশ করার জন্য প্রয়োজনীয় Manifest, আইকন ও কনফিগ ডাউনলোড করুন।
+                  অ্যাপ স্টোর (TWA/APK) ও যেকোনো ওয়েব হোস্টিংয়ে গতি রাইড পাবলিশ করার জন্য প্রয়োজনীয় Manifest, আইকন ও কনফিগ ডাউনলোড করুন।
                 </p>
               </div>
 
@@ -7828,12 +7847,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           '/office-admin /office-admin.html 200\n/office-admin/ /office-admin.html 200\n/* /index.html 200\n',
                           'text/plain;charset=utf-8'
                         );
-                        showExportToast('Netlify _redirects ফাইল ডাউনলোড হয়েছে।');
+                        showExportToast('SPA রিডাইরেক্ট ফাইল (_redirects) ডাউনলোড হয়েছে।');
                       }}
                       className="h-10 px-3 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      Netlify _redirects
+                      SPA রিডাইরেক্ট (_redirects)
                     </button>
                   </div>
                 </div>
@@ -7973,20 +7992,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               {/* Publish & GitHub Auto-Split Checklist */}
               <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs text-slate-700 space-y-2.5">
                 <div className="font-bold text-slate-900">
-                  GitHub অটো-আপডেট ও আলাদা Netlify পাবলিশ নির্দেশনা · GitHub &amp; Netlify Checklist
+                  স্বাধীন হোস্টিং ও ব্রাঞ্চ ডিপ্লয়মেন্ট নির্দেশনা · Deployment Checklist
                 </div>
                 <p>
-                  ১. <strong>GitHub অটো-স্প্লিট (mollaifrim92-art/goti-raid):</strong> AI Studio থেকে &quot;Save to GitHub&quot; করে <span className="font-mono-nums font-semibold">GOTI-RIDE</span> (অথবা <span className="font-mono-nums font-semibold">main</span>/<span className="font-mono-nums font-semibold">master</span>) ব্রাঞ্চে সেভ করলেই GitHub Actions স্বয়ংক্রিয়ভাবে দুটি আলাদা ব্রাঞ্চ তৈরি/আপডেট করবে:
+                  ১. <strong>GitHub অটো-স্প্লিট (mollaifrim92-art/goti-raid):</strong> প্রজেক্টের{' '}
+                  <span className="font-mono-nums font-semibold">GOTI-RIDE</span> (অথবা{' '}
+                  <span className="font-mono-nums font-semibold">main</span>/
+                  <span className="font-mono-nums font-semibold">master</span>) ব্রাঞ্চে আপডেট পুশ করলেই GitHub Actions স্বয়ংক্রিয়ভাবে দুটি আলাদা ব্রাঞ্চ তৈরি/আপডেট করবে:
                   <br />• পাবলিক যাত্রী ও রাইডার ব্রাঞ্চ: <span className="font-mono-nums font-semibold text-emerald-700">user-rider-app</span>
                   <br />• আলাদা অফিস অ্যাডমিন ব্রাঞ্চ: <span className="font-mono-nums font-semibold text-slate-900">office-admin-panel</span>
                 </p>
                 <p>
-                  ২. <strong>সরাসরি মূল ব্রাঞ্চ থেকে আলাদা Netlify সাইট বানাতে চাইলে:</strong>
-                  <br />• যাত্রী ও রাইডার Netlify সাইট Build command: <span className="font-mono-nums font-semibold">npm run build:user</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
-                  <br />• অফিস অ্যাডমিন Netlify সাইট Build command: <span className="font-mono-nums font-semibold">npm run build:admin</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
+                  ২. <strong>মূল ব্রাঞ্চ থেকে আলাদা সাইট বিল্ড করতে চাইলে:</strong>
+                  <br />• যাত্রী ও রাইডার Build command: <span className="font-mono-nums font-semibold">npm run build:user</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
+                  <br />• অফিস অ্যাডমিন Build command: <span className="font-mono-nums font-semibold">npm run build:admin</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
                 </p>
                 <p>
-                  ৩. <strong>Netlify Drop (কোন Build ছাড়া):</strong> উপরের <strong>Netlify Drop (.ZIP)</strong> ফাইল Extract করে সরাসরি <span className="font-mono-nums font-semibold">app.netlify.com/drop</span>-এ ছেড়ে দিন। এরপর <span className="font-mono-nums font-semibold text-emerald-700">gen-lang-client-0742652011</span> প্রজেক্টের Authorized domains-এ নতুন Netlify ডোমেইন নাম যুক্ত করুন।
+                  ৩. <strong>রেডি ওয়েব বিল্ড (কোন Build ছাড়া):</strong> উপরের <strong>ওয়েব বিল্ড (.ZIP)</strong> ফাইল Extract করে সরাসরি যেকোনো স্ট্যাটিক হোস্টিংয়ে আপলোড করুন। এরপর <span className="font-mono-nums font-semibold text-emerald-700">gen-lang-client-0742652011</span> প্রজেক্টের Authorized domains-এ আপনার নতুন ডোমেইন নাম যুক্ত করুন।
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <a

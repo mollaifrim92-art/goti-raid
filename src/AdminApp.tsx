@@ -19,7 +19,7 @@ function OfficeAdminShell() {
         <div className="flex items-center gap-2 min-w-0">
           <img
             src="/icon.png"
-            alt="GOTI RIDE"
+            alt="গতি রাইড"
             className="w-8 h-8 rounded-xl object-contain shrink-0 bg-white p-0.5"
           />
           <div className="leading-tight min-w-0">

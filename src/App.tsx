@@ -47,7 +47,7 @@ function GotiRideApp() {
         >
           <img
             src="/icon.png"
-            alt="GOTI RIDE"
+            alt="গতি রাইড"
             className="w-9 h-9 rounded-xl object-contain shrink-0 shadow-xs group-hover:scale-105 transition-transform"
           />
           <span className="text-base font-extrabold tracking-tight text-slate-900 whitespace-nowrap">

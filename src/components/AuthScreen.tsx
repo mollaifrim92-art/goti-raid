@@ -530,7 +530,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div className="flex items-center gap-3 bg-white/85 backdrop-blur-md border border-white/80 rounded-2xl p-2.5 shadow-xs">
           <img
             src="/icon.png"
-            alt="GOTI RIDE"
+            alt="গতি রাইড"
             className="w-11 h-11 rounded-2xl object-contain shadow-sm shrink-0"
           />
           <div>
@@ -1405,7 +1405,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       </div>
 
         <p className="text-center text-[11px] text-slate-600 font-medium pt-4">
-          নড়াইল জেলার ৩ উপজেলার ৩৯টি ইউনিয়ন পরিষদ · Narail District
+          গতি রাইড · নিরাপদ ও দ্রুত আঞ্চলিক রাইড শেয়ারিং
         </p>
       </div>
     </div>
