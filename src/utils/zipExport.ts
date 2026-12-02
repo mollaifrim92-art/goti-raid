@@ -30,6 +30,8 @@ const SOURCE_FILE_LOADERS = import.meta.glob(
     '/public/_redirects',
     '/metadata.json',
     '/.env.example',
+    '/.github/workflows/auto-split-deploy.yml',
+    '/.github/scripts/split-branches.mjs',
     '/src/**/*.ts',
     '/src/**/*.tsx',
     '/src/**/*.css',

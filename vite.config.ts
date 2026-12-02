@@ -5,7 +5,21 @@ import path from 'path';
 import {defineConfig, Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-function officeAdminRewritePlugin(): Plugin {
+type AppBuildTarget = 'all' | 'user' | 'admin';
+
+function resolveBuildTarget(): AppBuildTarget {
+  const raw = (process.env.VITE_APP_TARGET || 'all').trim().toLowerCase();
+  if (raw === 'user' || raw === 'admin') {
+    return raw;
+  }
+  return 'all';
+}
+
+function officeAdminRewritePlugin(target: AppBuildTarget): Plugin | null {
+  if (target === 'user') {
+    return null;
+  }
+
   const rewriteMiddleware = (
     req: {url?: string},
     _res: unknown,
@@ -35,74 +49,98 @@ function officeAdminRewritePlugin(): Plugin {
 }
 
 export default defineConfig(() => {
+  const target = resolveBuildTarget();
+  const isAdminOnly = target === 'admin';
+  const isUserOnly = target === 'user';
+
+  const rollupInput: Record<string, string> = isUserOnly
+    ? {
+        main: path.resolve(__dirname, 'index.html'),
+      }
+    : isAdminOnly
+      ? {
+          officeAdmin: path.resolve(__dirname, 'office-admin.html'),
+        }
+      : {
+          main: path.resolve(__dirname, 'index.html'),
+          officeAdmin: path.resolve(__dirname, 'office-admin.html'),
+        };
+
+  const pwaManifest = isAdminOnly
+    ? {
+        id: '/',
+        name: 'GOTI RIDE Office Admin',
+        short_name: 'GOTI Office',
+        description: 'গতি রাইড (GOTI RIDE) অফিস অ্যাডমিন কন্ট্রোল প্যানেল (Boss & Staff)',
+        theme_color: '#0b5e43',
+        background_color: '#0b5e43',
+        display: 'standalone' as const,
+        start_url: '/',
+        scope: '/',
+        icons: [
+          {src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any'},
+          {src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable'},
+        ],
+      }
+    : {
+        id: '/',
+        name: 'GOTI RIDE',
+        short_name: 'GOTI RIDE',
+        description: 'গতি রাইড (GOTI RIDE) — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
+        theme_color: '#0b5e43',
+        background_color: '#0b5e43',
+        display: 'standalone' as const,
+        start_url: '/',
+        scope: '/',
+        icons: [
+          {src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any'},
+          {src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any'},
+          {src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable'},
+        ],
+      };
+
+  const navigateFallbackDenylist = isUserOnly
+    ? [/^\/api\//, /^\/_redirects$/]
+    : [
+        /^\/api\//,
+        /^\/_redirects$/,
+        /^\/office-admin/,
+        /^\/office-admin\.html$/,
+        /^\/office-admin-manifest\.json$/,
+      ];
+
+  const includeAssets = isUserOnly
+    ? ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png']
+    : ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'office-admin-manifest.json'];
+
+  const adminRewrite = officeAdminRewritePlugin(target);
+
   return {
     base: '/',
     build: {
       rollupOptions: {
-        input: {
-          main: path.resolve(__dirname, 'index.html'),
-          officeAdmin: path.resolve(__dirname, 'office-admin.html'),
-        },
+        input: rollupInput,
       },
     },
     plugins: [
-      officeAdminRewritePlugin(),
+      ...(adminRewrite ? [adminRewrite] : []),
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.json',
-        includeAssets: ['icon.png', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'office-admin-manifest.json'],
-        manifest: {
-          id: '/',
-          name: 'GOTI RIDE',
-          short_name: 'GOTI RIDE',
-          description: 'গতি রাইড (GOTI RIDE) — নড়াইল, যশোর, খুলনা ও গোপালগঞ্জের স্মার্ট রাইড শেয়ারিং অ্যাপ।',
-          theme_color: '#0b5e43',
-          background_color: '#0b5e43',
-          display: 'standalone',
-          start_url: '/',
-          scope: '/',
-          icons: [
-            {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/icon.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
+        includeAssets,
+        manifest: pwaManifest,
         workbox: {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [
-            /^\/api\//,
-            /^\/_redirects$/,
-            /^\/office-admin/,
-            /^\/office-admin\.html$/,
-            /^\/office-admin-manifest\.json$/,
-          ],
+          navigateFallbackDenylist,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
@@ -140,8 +178,6 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ and mirrors office-admin.html -> office-admin/index.html
-      // so /office-admin works natively on any static host without rewrite rules.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -150,14 +186,38 @@ export default defineConfig(() => {
             return;
           }
           const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          if (!fs.existsSync(distDir)) {
+            return;
           }
+
+          if (!isAdminOnly) {
+            const srcAssets = path.resolve(__dirname, 'src/assets');
+            const distAssets = path.resolve(distDir, 'src/assets');
+            if (fs.existsSync(srcAssets)) {
+              fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            }
+          }
+
+          if (isUserOnly) {
+            const extraAdminManifest = path.resolve(distDir, 'office-admin-manifest.json');
+            if (fs.existsSync(extraAdminManifest)) {
+              fs.rmSync(extraAdminManifest, {force: true});
+            }
+            fs.writeFileSync(path.resolve(distDir, '_redirects'), '/* /index.html 200\n');
+            return;
+          }
+
           const builtAdminHtml = path.resolve(distDir, 'office-admin.html');
-          const dirAdmin = path.resolve(distDir, 'office-admin');
           if (fs.existsSync(builtAdminHtml)) {
+            if (isAdminOnly) {
+              // Promote office-admin.html as root index.html for standalone Admin Netlify deploys
+              fs.copyFileSync(builtAdminHtml, path.resolve(distDir, 'index.html'));
+              fs.writeFileSync(
+                path.resolve(distDir, '_redirects'),
+                '/office-admin /index.html 200\n/office-admin/ /index.html 200\n/* /index.html 200\n'
+              );
+            }
+            const dirAdmin = path.resolve(distDir, 'office-admin');
             fs.mkdirSync(dirAdmin, {recursive: true});
             fs.copyFileSync(builtAdminHtml, path.resolve(dirAdmin, 'index.html'));
           }

@@ -7812,19 +7812,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </form>
               </div>
 
-              {/* Publish Checklist */}
-              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs text-slate-700 space-y-1.5">
+              {/* Publish & GitHub Auto-Split Checklist */}
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs text-slate-700 space-y-2">
                 <div className="font-bold text-slate-900">
-                  অ্যাপ পাবলিশ করার সংক্ষিপ্ত নির্দেশনা · Publish & Netlify Checklist
+                  GitHub অটো-আপডেট ও আলাদা Netlify পাবলিশ নির্দেশনা · GitHub & Netlify Checklist
                 </div>
                 <p>
-                  ১. <strong>Netlify আলাদা পাবলিশ:</strong> উপরের <strong>যাত্রী ও রাইডার ZIP</strong> Extract করে পাবলিক Netlify সাইটে (<span className="font-mono-nums font-semibold">npm run build</span> → <span className="font-mono-nums font-semibold">dist</span>) এবং <strong>অ্যাডমিন ও ডেটা ZIP</strong> Extract করে আলাদা প্রাইভেট Netlify সাইটে পাবলিশ করতে পারবেন—দুটি সাইটই একই Firebase ডাটাবেসে রিয়েল-টাইম কাজ করবে।
+                  ১. <strong>GitHub অটো-স্প্লিট (mollaifrim92-art/goti-raid):</strong> AI Studio থেকে &quot;Save to GitHub&quot; করে <span className="font-mono-nums font-semibold">main</span> ব্রাঞ্চে আপডেট দিলে GitHub Actions স্বয়ংক্রিয়ভাবে দুটি আলাদা ব্রাঞ্চ তৈরি/আপডেট করবে:
+                  <br />• পাবলিক যাত্রী ও রাইডার ব্রাঞ্চ: <span className="font-mono-nums font-semibold text-emerald-700">user-rider-app</span>
+                  <br />• আলাদা অফিস অ্যাডমিন ব্রাঞ্চ: <span className="font-mono-nums font-semibold text-slate-900">office-admin-panel</span>
                 </p>
                 <p>
-                  ২. <strong>Firebase Authorized Domains:</strong> নতুন Netlify সাইট পাবলিশ করার পর Firebase Console → Authentication → Settings → Authorized domains-এ আপনার Netlify ডোমেইন যুক্ত করলে অফিস Google লগইন সাথে সাথে কাজ করবে।
+                  ২. <strong>সরাসরি main ব্রাঞ্চ থেকে আলাদা Netlify সাইট বানাতে চাইলে:</strong>
+                  <br />• যাত্রী ও রাইডার Netlify সাইট Build command: <span className="font-mono-nums font-semibold">npm run build:user</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
+                  <br />• অফিস অ্যাডমিন Netlify সাইট Build command: <span className="font-mono-nums font-semibold">npm run build:admin</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
                 </p>
                 <p>
-                  ৩. <strong>Google Play Store & ডাটাবেস ব্যাকআপ:</strong> <span className="font-mono-nums">pwabuilder.com</span> বা <span className="font-mono-nums">Bubblewrap CLI</span>-তে আপনার পাবলিক URL ও উপরের <span className="font-mono-nums">manifest.json</span> দিয়ে APK/AAB তৈরি করুন এবং নিয়মিত সম্পূর্ণ ডেটা ZIP/JSON ব্যাকআপ রাখুন।
+                  ৩. <strong>ZIP থেকে আলাদা পাবলিশ ও Firebase Domains:</strong> উপরের <strong>যাত্রী ও রাইডার ZIP</strong> ও <strong>অ্যাডমিন ও ডেটা ZIP</strong> Extract করে আলাদা Netlify সাইটে দিয়ে Firebase Console → Authentication → Settings → Authorized domains-এ নতুন Netlify ডোমেইন নাম যুক্ত করুন।
                 </p>
               </div>
             </section>
