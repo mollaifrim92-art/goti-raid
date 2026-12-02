@@ -571,6 +571,56 @@
         }
       },
       "required": ["id", "driverId", "driverName", "driverPhone", "amount", "method", "paidAt", "createdAt"]
+    },
+    "StaffAccount": {
+      "title": "Office Boss & Staff Account",
+      "description": "Authorized Goti Ride office boss and staff accounts permitted to access the standalone Admin Panel and control operations.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "designation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "role": {
+          "type": "string",
+          "enum": ["boss", "staff"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"]
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "email", "name", "designation", "role", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -605,6 +655,10 @@
     "/commission_payments/{paymentId}": {
       "schema": { "$ref": "#/entities/CommissionPayment" },
       "description": "Commission payment settlement logs recorded by Admin for each rider."
+    },
+    "/staff_accounts/{staffEmail}": {
+      "schema": { "$ref": "#/entities/StaffAccount" },
+      "description": "Office boss and staff accounts authorized for standalone Admin Panel RBAC."
     }
   }
 }

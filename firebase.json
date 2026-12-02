@@ -7,6 +7,14 @@
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "rewrites": [
       {
+        "source": "/office-admin",
+        "destination": "/office-admin.html"
+      },
+      {
+        "source": "/office-admin/",
+        "destination": "/office-admin.html"
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }
@@ -23,6 +31,15 @@
       },
       {
         "source": "/index.html",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      },
+      {
+        "source": "/office-admin.html",
         "headers": [
           {
             "key": "Cache-Control",

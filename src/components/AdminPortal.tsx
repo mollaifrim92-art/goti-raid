@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Archive,
   Ban,
+  Briefcase,
   Calendar,
   Car,
   Check,
@@ -29,6 +30,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Send,
   ShieldCheck,
   Siren,
   Smartphone,
@@ -41,9 +43,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User as FirebaseAuthUser,
 } from 'firebase/auth';
@@ -68,7 +72,12 @@ import {
   VEHICLE_TYPES,
 } from '../data/seedData';
 import { auth, firebaseConfig } from '../firebase';
-import { generateSafeId, isVerifiedFirebaseAdmin } from '../services/dataService';
+import {
+  generateSafeId,
+  isVerifiedBossAdmin,
+  isVerifiedFirebaseAdmin,
+  verifyOfficeGoogleAccount,
+} from '../services/dataService';
 import {
   isHashedPassword,
   isValidMobilePhone,
@@ -101,7 +110,11 @@ import {
   downloadPublicAsset,
   downloadTextFile,
 } from '../utils/exportUtils';
-import { generateAndDownloadAllFilesZip } from '../utils/zipExport';
+import {
+  generateAndDownloadAdminStandaloneZip,
+  generateAndDownloadAllFilesZip,
+  generateAndDownloadUserRiderZip,
+} from '../utils/zipExport';
 import {
   CommissionMode,
   CommissionPayment,
@@ -112,6 +125,9 @@ import {
   FaresZonesConfig,
   PaymentMethod,
   Ride,
+  RideStatus,
+  StaffAccount,
+  StaffRole,
   UpazilaName,
   User,
   VehicleFare,
@@ -243,6 +259,23 @@ interface AdminPortalProps {
     method: PaymentMethod;
     note?: string;
   }) => Promise<CommissionPayment>;
+  staffAccounts?: StaffAccount[];
+  currentOfficeProfile?: StaffAccount | null;
+  onAdminAssignDriverToRide?: (rideId: string, driverId: string) => Promise<void>;
+  onAdminUpdateRideStatus?: (rideId: string, status: RideStatus) => Promise<void>;
+  onAdminDeleteRide?: (rideId: string) => Promise<void>;
+  onCreateStaffAccount?: (input: {
+    email: string;
+    name: string;
+    designation: string;
+    phone?: string;
+    role?: StaffRole;
+  }) => Promise<StaffAccount>;
+  onUpdateStaffAccount?: (
+    emailId: string,
+    patch: Partial<Pick<StaffAccount, 'name' | 'designation' | 'phone' | 'role' | 'status'>>
+  ) => Promise<void>;
+  onDeleteStaffAccount?: (emailId: string) => Promise<void>;
   onResetDemoData: () => Promise<void>;
 }
 
@@ -254,6 +287,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   walletTopUps,
   locations,
   commissionPayments,
+  staffAccounts = [],
+  currentOfficeProfile = null,
   connectionMode,
   connectionNote,
   adminToken,
@@ -271,25 +306,99 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onUpdateLocation,
   onDeleteLocation,
   onRecordCommissionPayment,
+  onAdminAssignDriverToRide,
+  onAdminUpdateRideStatus,
+  onAdminDeleteRide,
+  onCreateStaffAccount,
+  onUpdateStaffAccount,
+  onDeleteStaffAccount,
   onResetDemoData,
 }) => {
   const isAdminAuth = isValidAdminSession(adminToken);
   const [firebaseAuthUser, setFirebaseAuthUser] = useState<FirebaseAuthUser | null>(
     () => auth?.currentUser ?? null
   );
+  const [officeVerified, setOfficeVerified] = useState<boolean>(() => isVerifiedFirebaseAdmin());
+  const [verifiedOfficeProfile, setVerifiedOfficeProfile] = useState<StaffAccount | null>(
+    () => currentOfficeProfile
+  );
+  const explicitLogoutRef = useRef(false);
+  const effectiveOfficeProfile = currentOfficeProfile || verifiedOfficeProfile;
   const isFirebaseAdminConnected = Boolean(
     firebaseAuthUser?.emailVerified &&
-      (firebaseAuthUser.email || '').toLowerCase() === 'mollaifrim92@gmail.com'
+      (officeVerified ||
+        isVerifiedFirebaseAdmin() ||
+        (effectiveOfficeProfile && effectiveOfficeProfile.status === 'active'))
   );
+  const isBossUser =
+    connectionMode === 'local'
+      ? true
+      : Boolean(isVerifiedBossAdmin() || effectiveOfficeProfile?.role === 'boss');
   const seedSyncedRef = useRef(false);
 
   useEffect(() => {
+    if (currentOfficeProfile) {
+      setVerifiedOfficeProfile(currentOfficeProfile);
+      setOfficeVerified(currentOfficeProfile.status === 'active');
+    }
+  }, [currentOfficeProfile]);
+
+  useEffect(() => {
     if (!auth) return;
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (!result?.user) return;
+        const email = (result.user.email || '').toLowerCase();
+        const verification = result.user.emailVerified
+          ? await verifyOfficeGoogleAccount(email)
+          : { authorized: false as const };
+        if (!verification.authorized) {
+          await signOut(auth!).catch(() => {});
+          setOfficeVerified(false);
+          setVerifiedOfficeProfile(null);
+          setLoginError(
+            'অননুমোদিত Google অ্যাকাউন্ট। শুধুমাত্র গতি রাইডের অফিস বস বা অফিস বসের যোগ করা সক্রিয় স্টাফ অ্যাকাউন্ট দিয়ে প্রবেশ করা যাবে।'
+          );
+          return;
+        }
+        explicitLogoutRef.current = false;
+        setOfficeVerified(true);
+        setVerifiedOfficeProfile(verification.staff ?? null);
+        if (!isValidAdminSession(adminToken)) {
+          const token = issueAdminSessionToken();
+          onAdminAuthenticated(token);
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg && !msg.includes('null')) {
+          setLoginError(formatAdminError(err, 'Google সাইন-ইন সম্পন্ন করা যায়নি।'));
+        }
+      });
+
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseAuthUser(user);
+      if (!user || !user.emailVerified) {
+        setOfficeVerified(false);
+        setVerifiedOfficeProfile(null);
+        return;
+      }
+      verifyOfficeGoogleAccount(user.email || '')
+        .then((res) => {
+          setOfficeVerified(res.authorized);
+          setVerifiedOfficeProfile(res.authorized ? res.staff ?? null : null);
+          if (res.authorized && !explicitLogoutRef.current && !isValidAdminSession(adminToken)) {
+            const token = issueAdminSessionToken();
+            onAdminAuthenticated(token);
+          }
+        })
+        .catch(() => {
+          setOfficeVerified(false);
+          setVerifiedOfficeProfile(null);
+        });
     });
     return () => unsub();
-  }, []);
+  }, [adminToken, onAdminAuthenticated]);
 
   useEffect(() => {
     if (
@@ -339,12 +448,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [adminPinNotice, setAdminPinNotice] = useState('');
 
   const [tab, setTab] = useState<
-    'rides' | 'passengers' | 'drivers' | 'fares' | 'wallet' | 'locations' | 'zones' | 'publish'
+    | 'rides'
+    | 'passengers'
+    | 'drivers'
+    | 'fares'
+    | 'wallet'
+    | 'locations'
+    | 'zones'
+    | 'staff'
+    | 'publish'
   >('rides');
   const [rideFilter, setRideFilter] = useState<
     'all' | 'pending' | 'ongoing' | 'emergency' | 'completed' | 'cancelled'
   >('all');
   const [rideDateFilter, setRideDateFilter] = useState('');
+  const [rideAssignMap, setRideAssignMap] = useState<Record<string, string>>({});
+  const [rideActionBusyId, setRideActionBusyId] = useState<string | null>(null);
+  const [selectedPassengerDetailId, setSelectedPassengerDetailId] = useState<string | null>(null);
+  const [staffForm, setStaffForm] = useState<{
+    name: string;
+    email: string;
+    designation: string;
+    phone: string;
+    role: StaffRole;
+  }>({
+    name: '',
+    email: '',
+    designation: '',
+    phone: '',
+    role: 'staff',
+  });
+  const [staffFormError, setStaffFormError] = useState('');
+  const [staffSaving, setStaffSaving] = useState(false);
+  const [staffActionBusyEmail, setStaffActionBusyEmail] = useState<string | null>(null);
   const [driverStatusFilter, setDriverStatusFilter] = useState<'all' | DriverStatus>('all');
   const [driverVehicleFilter, setDriverVehicleFilter] = useState<'all' | VehicleType>('all');
   const [selectedDriverDetailId, setSelectedDriverDetailId] = useState<string | null>(null);
@@ -951,15 +1087,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       provider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, provider);
       const email = (result.user?.email || '').toLowerCase();
-      if (!result.user?.emailVerified || email !== 'mollaifrim92@gmail.com') {
+      const verification = result.user?.emailVerified
+        ? await verifyOfficeGoogleAccount(email)
+        : { authorized: false as const };
+      if (!verification.authorized) {
         await signOut(auth).catch(() => {});
+        setOfficeVerified(false);
+        setVerifiedOfficeProfile(null);
         setForgotError(
-          `দুঃখিত, শুধুমাত্র অনুমোদিত অ্যাডমিন Google অ্যাকাউন্ট (mollaifrim92@gmail.com) দিয়ে রিসেট করা যাবে। বর্তমান অ্যাকাউন্ট: ${email || 'অজানা'}`
+          'দুঃখিত, এই Google অ্যাকাউন্টটি গতি রাইড অফিস প্যানেলের জন্য অনুমোদিত নয়। শুধুমাত্র অফিস বস ও অনুমোদিত স্টাফ প্রবেশ করতে পারবেন।'
         );
         return;
       }
+      explicitLogoutRef.current = false;
+      setOfficeVerified(true);
+      setVerifiedOfficeProfile(verification.staff ?? null);
       setGoogleVerifiedEmail(email);
-      setForgotNotice('Google অ্যাডমিন অ্যাকাউন্ট যাচাই সফল হয়েছে! এখন নিচে নতুন পাসওয়ার্ড সেট করুন।');
+      setForgotNotice('অফিস Google অ্যাকাউন্ট যাচাই সফল হয়েছে! এখন নিচে নতুন পাসওয়ার্ড সেট করুন।');
     } catch (err) {
       setForgotError(
         err instanceof Error ? `Google যাচাই ব্যর্থ: ${err.message}` : 'Google যাচাই করা যায়নি।'
@@ -980,10 +1124,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           inner.includes('permission-denied') ||
           inner.includes('Missing or insufficient permissions')
         ) {
-          return 'Firestore অনুমতি প্রত্যাখ্যান করেছে (permission-denied)। অনুগ্রহ করে Google অ্যাডমিন অ্যাকাউন্ট (mollaifrim92@gmail.com) যাচাই করুন।';
+          return 'Firestore অনুমতি প্রত্যাখ্যান করেছে (permission-denied)। অনুগ্রহ করে অনুমোদিত অফিস Google অ্যাকাউন্ট যাচাই করুন।';
         }
         if (inner.includes('not-found') || inner.includes('No document to update')) {
-          return 'ডাটাবেসে রাইডার ডকুমেন্ট খুঁজে পাওয়া যায়নি। আবার চেষ্টা করুন।';
+          return 'ডাটাবেসে সংশ্লিষ্ট ডকুমেন্ট খুঁজে পাওয়া যায়নি। আবার চেষ্টা করুন।';
         }
         return inner;
       }
@@ -991,13 +1135,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       // plain string error
     }
     if (raw.includes('auth/popup-blocked')) {
-      return 'ব্রাউজার Google সাইন-ইন পপ-আপ ব্লক করেছে। অনুগ্রহ করে পপ-আপ অনুমতি দিন এবং উপরের "Google অ্যাডমিন যাচাই করুন" বাটনে ক্লিক করুন।';
+      return 'ব্রাউজার Google সাইন-ইন পপ-আপ ব্লক করেছে। অনুগ্রহ করে পপ-আপ অনুমতি দিন এবং "Google অফিস যাচাই করুন" বাটনে ক্লিক করুন।';
     }
     if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
       return 'Google যাচাই পপ-আপ সম্পন্ন হওয়ার আগেই বন্ধ করা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
     }
     if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
-      return 'ডাটাবেস অনুমতি পাওয়া যায়নি। অনুগ্রহ করে Google অ্যাডমিন অ্যাকাউন্ট (mollaifrim92@gmail.com) যাচাই করে নিন।';
+      return 'ডাটাবেস অনুমতি পাওয়া যায়নি। অনুগ্রহ করে অনুমোদিত অফিস Google অ্যাকাউন্ট যাচাই করে নিন।';
     }
     return raw;
   }
@@ -1022,14 +1166,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       provider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, provider);
       const email = (result.user?.email || '').toLowerCase();
-      if (!result.user?.emailVerified || email !== 'mollaifrim92@gmail.com') {
+      const verification = result.user?.emailVerified
+        ? await verifyOfficeGoogleAccount(email)
+        : { authorized: false as const };
+      if (!verification.authorized) {
         await signOut(auth).catch(() => {});
-        const msg = `অননুমোদিত অ্যাকাউন্ট (${email || 'অজানা'})। শুধুমাত্র mollaifrim92@gmail.com দিয়ে অ্যাডমিন অ্যাক্সেস অনুমোদিত।`;
+        setOfficeVerified(false);
+        setVerifiedOfficeProfile(null);
+        const msg =
+          'অননুমোদিত অ্যাকাউন্ট। শুধুমাত্র গতি রাইডের অফিস বস বা নিবন্ধিত স্টাফ Google অ্যাকাউন্ট দিয়ে প্রবেশ অনুমোদিত।';
         setActionErrorBanner(msg);
         if (target === 'driver') setDriverActionError(msg);
         if (target === 'detail') setDetailActionError(msg);
         return false;
       }
+      explicitLogoutRef.current = false;
+      setOfficeVerified(true);
+      setVerifiedOfficeProfile(verification.staff ?? null);
       if (!isAdminAuth) {
         const token = issueAdminSessionToken();
         onAdminAuthenticated(token);
@@ -1038,7 +1191,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } catch (err) {
       const msg = formatAdminError(
         err,
-        'Google অ্যাডমিন অ্যাকাউন্ট যাচাই করা যায়নি।'
+        'অফিস Google অ্যাকাউন্ট যাচাই করা যায়নি।'
       );
       setActionErrorBanner(msg);
       if (target === 'driver') setDriverActionError(msg);
@@ -1068,22 +1221,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       provider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, provider);
       const email = (result.user?.email || '').toLowerCase();
-      if (!result.user?.emailVerified || email !== 'mollaifrim92@gmail.com') {
+      const verification = result.user?.emailVerified
+        ? await verifyOfficeGoogleAccount(email)
+        : { authorized: false as const };
+      if (!verification.authorized) {
         await signOut(auth).catch(() => {});
-        const msg = `অননুমোদিত অ্যাকাউন্ট (${email || 'অজানা'})। শুধুমাত্র mollaifrim92@gmail.com দিয়ে অ্যাডমিন অ্যাক্সেস অনুমোদিত।`;
+        setOfficeVerified(false);
+        setVerifiedOfficeProfile(null);
+        const msg =
+          'অননুমোদিত Google অ্যাকাউন্ট। শুধুমাত্র গতি রাইডের অফিস বস বা অফিস বসের যোগ করা সক্রিয় স্টাফ অ্যাকাউন্ট দিয়ে প্রবেশ করা যাবে।';
         if (mode === 'setup') setSetupError(msg);
         else if (mode === 'banner') setActionErrorBanner(msg);
         else setLoginError(msg);
         return;
       }
+      explicitLogoutRef.current = false;
+      setOfficeVerified(true);
+      setVerifiedOfficeProfile(verification.staff ?? null);
       if (!isAdminAuth) {
         const token = issueAdminSessionToken();
         onAdminAuthenticated(token);
       }
       if (mode === 'banner') {
-        showExportToast('Google অ্যাডমিন (RBAC) সফলভাবে যাচাই হয়েছে!');
+        showExportToast(
+          verification.role === 'boss'
+            ? 'অফিস বস অ্যাকাউন্ট (RBAC) সফলভাবে যাচাই হয়েছে!'
+            : 'অফিস স্টাফ অ্যাকাউন্ট (RBAC) সফলভাবে যাচাই হয়েছে!'
+        );
       }
     } catch (err) {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      if (
+        auth &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/web-storage-unsupported')
+      ) {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        await signInWithRedirect(auth, provider).catch(() => {});
+        return;
+      }
       const msg = formatAdminError(err, 'Google সাইন-ইন করা যায়নি।');
       if (mode === 'setup') setSetupError(msg);
       else if (mode === 'banner') setActionErrorBanner(msg);
@@ -1384,7 +1562,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const rbacReady = await ensureGoogleAdminForWrite('driver');
     if (!rbacReady) {
       setDriverFormError(
-        'লাইভ ডাটাবেসে সেভ করতে অনুমোদিত Google অ্যাডমিন (mollaifrim92@gmail.com) যাচাই করুন।'
+        'লাইভ ডাটাবেসে সেভ করতে অনুমোদিত Google অ্যাডমিন অ্যাকাউন্ট যাচাই করুন।'
       );
       return;
     }
@@ -2078,12 +2256,97 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     showExportToast('রাইড রিপোর্ট CSV ডাউনলোড হয়েছে।');
   }
 
+  function handleDownloadLocationsCsv() {
+    if (!ensureAdminSession()) return;
+    downloadCsvFile(
+      `goti-ride-locations-${dateStamp()}.csv`,
+      ['ID', 'NameBn', 'NameEn', 'Upazila', 'District', 'Lat', 'Lng', 'LandmarkNote', 'Active'],
+      locations.map((loc) => [
+        loc.id,
+        loc.nameBn,
+        loc.nameEn,
+        loc.upazila,
+        loc.district,
+        loc.lat ?? '',
+        loc.lng ?? '',
+        loc.landmarkNote || '',
+        loc.active,
+      ])
+    );
+    showExportToast('লোকেশন ও স্ট্যান্ড তালিকা CSV ডাউনলোড হয়েছে।');
+  }
+
+  function handleDownloadWalletTopUpsCsv() {
+    if (!ensureAdminSession()) return;
+    downloadCsvFile(
+      `goti-ride-wallet-topups-${dateStamp()}.csv`,
+      ['ID', 'DriverID', 'DriverName', 'DriverPhone', 'Method', 'AmountBDT', 'TransactionID', 'SenderPhone', 'Status', 'AdminNote', 'CreatedAt'],
+      walletTopUps.map((wt) => [
+        wt.id,
+        wt.driverId,
+        wt.driverName,
+        wt.driverPhone,
+        wt.method,
+        wt.amount,
+        wt.transactionId,
+        wt.senderPhone || '',
+        wt.status,
+        wt.adminNote || '',
+        new Date(wt.createdAt).toISOString(),
+      ])
+    );
+    showExportToast('ওয়ালেট টপ-আপ তালিকা CSV ডাউনলোড হয়েছে।');
+  }
+
+  function handleDownloadCommissionPaymentsCsv() {
+    if (!ensureAdminSession()) return;
+    downloadCsvFile(
+      `goti-ride-commission-payments-${dateStamp()}.csv`,
+      ['ID', 'DriverID', 'DriverName', 'DriverPhone', 'AmountBDT', 'Method', 'Note', 'PaidAt'],
+      commissionPayments.map((cp) => [
+        cp.id,
+        cp.driverId,
+        cp.driverName,
+        cp.driverPhone,
+        cp.amount,
+        cp.method,
+        cp.note || '',
+        new Date(cp.paidAt).toISOString(),
+      ])
+    );
+    showExportToast('কমিশন পেমেন্ট হিস্ট্রি CSV ডাউনলোড হয়েছে।');
+  }
+
+  function handleDownloadStaffAccountsCsv() {
+    if (!ensureAdminSession()) return;
+    downloadCsvFile(
+      `goti-ride-staff-${dateStamp()}.csv`,
+      ['Email', 'Name', 'Designation', 'Phone', 'Role', 'Status', 'CreatedAt'],
+      staffAccounts.map((st) => [
+        st.email,
+        st.name,
+        st.designation,
+        st.phone || '',
+        st.role,
+        st.status,
+        new Date(st.createdAt).toISOString(),
+      ])
+    );
+    showExportToast('অফিস স্টাফ তালিকা CSV ডাউনলোড হয়েছে।');
+  }
+
   function handleDownloadFullBackup() {
     if (!ensureAdminSession()) return;
     downloadJsonFile(`goti-ride-full-backup-${dateStamp()}.json`, {
       exportedAt: new Date().toISOString(),
       appName: 'গতি রাইড (Goti Ride)',
-      summary: stats,
+      summary: {
+        ...stats,
+        totalLocations: locations.length,
+        totalWalletTopUps: walletTopUps.length,
+        totalCommissionPayments: commissionPayments.length,
+        totalStaffAccounts: staffAccounts.length,
+      },
       users: redactUsersForExport(users),
       drivers: redactDriversForExport(drivers),
       faresZones,
@@ -2091,8 +2354,59 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       rides,
       walletTopUps,
       commissionPayments,
+      staffAccounts,
     });
     showExportToast('সম্পূর্ণ ডাটাবেস ব্যাকআপ JSON ডাউনলোড হয়েছে।');
+  }
+
+  async function handleDownloadUserRiderZip() {
+    if (!ensureAdminSession()) return;
+    if (zipProgress) return;
+    setZipProgress({ percent: 5, stage: 'যাত্রী ও রাইডার ZIP প্রস্তুত হচ্ছে...' });
+    try {
+      const { fileCount, filename } = await generateAndDownloadUserRiderZip((percent, stage) => {
+        setZipProgress({ percent, stage });
+      });
+      showExportToast(
+        `${filename} ডাউনলোড হয়েছে (${fileCount} টি ফাইল · Extract করে Netlify-তে পাবলিশ করুন)।`
+      );
+    } catch (err) {
+      showExportToast(
+        err instanceof Error ? `ZIP তৈরি ব্যর্থ: ${err.message}` : 'যাত্রী ও রাইডার ZIP তৈরি করা যায়নি।'
+      );
+    } finally {
+      setTimeout(() => setZipProgress(null), 1200);
+    }
+  }
+
+  async function handleDownloadAdminStandaloneZip() {
+    if (!ensureAdminSession()) return;
+    if (zipProgress) return;
+    setZipProgress({ percent: 5, stage: 'অফিস অ্যাডমিন ও ডেটা ZIP প্রস্তুত হচ্ছে...' });
+    try {
+      const { fileCount, filename } = await generateAndDownloadAdminStandaloneZip({
+        users,
+        drivers,
+        rides,
+        faresZones,
+        locations,
+        walletTopUps,
+        commissionPayments,
+        staffAccounts,
+        onProgress: (percent, stage) => {
+          setZipProgress({ percent, stage });
+        },
+      });
+      showExportToast(
+        `${filename} ডাউনলোড হয়েছে (${fileCount} টি ফাইল ও সব লাইভ ডেটা ব্যাকআপ)।`
+      );
+    } catch (err) {
+      showExportToast(
+        err instanceof Error ? `ZIP তৈরি ব্যর্থ: ${err.message}` : 'অফিস অ্যাডমিন ZIP তৈরি করা যায়নি।'
+      );
+    } finally {
+      setTimeout(() => setZipProgress(null), 1200);
+    }
   }
 
   async function handleDownloadAllFilesZip() {
@@ -2105,6 +2419,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         drivers,
         rides,
         faresZones,
+        locations,
+        walletTopUps,
+        commissionPayments,
+        staffAccounts,
         onProgress: (percent, stage) => {
           setZipProgress({ percent, stage });
         },
@@ -2149,6 +2467,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           'wallet_topups',
           'locations',
           'commission_payments',
+          'staff_accounts',
         ],
       },
       serviceZones: faresZones.zones,
@@ -2206,11 +2525,66 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   }
 
-  // --- Admin Login / First-Run Claim / Forgot Password Gate ---
+  // --- Admin Login / Office Gate / First-Run Claim / Forgot Password Gate ---
   if (!isAdminAuth) {
     const adminPasswordReady = isAdminPasswordConfigured();
     const recoveryPinConfigured = hasAdminRecoveryPin();
     if (!adminPasswordReady) {
+      if (connectionMode === 'firestore') {
+        return (
+          <div className="max-w-md mx-auto my-8 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  গতি রাইড · অফিস অ্যাডমিন প্যানেল
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Office Control Center · শুধুমাত্র অফিস বস ও স্টাফদের জন্য
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed space-y-1.5">
+              <div className="font-bold text-slate-900">কঠোর নিরাপত্তায় সুরক্ষিত প্রবেশ</div>
+              <p>
+                এই প্যানেল শুধুমাত্র গতি রাইডের <strong>অফিস বস (Boss)</strong> এবং বসের অনুমোদিত <strong>অফিস স্টাফদের (Staff)</strong> জন্য সংরক্ষিত। সাধারণ যাত্রী বা রাইডার অ্যাকাউন্ট দিয়ে এখানে প্রবেশ করা যাবে না।
+              </p>
+            </div>
+
+            {loginError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
+                {loginError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={googleAuthBusy}
+              onClick={() => handleGoogleAdminDirectSignIn('login')}
+              className="w-full h-12 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
+            >
+              {googleAuthBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              )}
+              <span>
+                {googleAuthBusy
+                  ? 'অফিস অ্যাকাউন্ট যাচাই হচ্ছে...'
+                  : 'অফিস Google অ্যাকাউন্ট দিয়ে প্রবেশ করুন'}
+              </span>
+            </button>
+
+            <p className="text-[11px] text-slate-500 text-center">
+              প্রথমবার বা নতুন ডিভাইসে প্রবেশ করতে অনুমোদিত অফিস Google অ্যাকাউন্ট দিয়ে সাইন-ইন করুন।
+            </p>
+          </div>
+        );
+      }
+
       return (
         <div className="max-w-md mx-auto my-8 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center gap-3 mb-5">
@@ -2222,7 +2596,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 প্রথমবার অ্যাডমিন পাসওয়ার্ড সেটআপ
               </h2>
               <p className="text-xs text-slate-500">
-                First-Run Admin Setup · কোনো ডিফল্ট দুর্বল পাসওয়ার্ড নেই
+                First-Run Admin Setup · লোকাল অফলাইন মোড
               </p>
             </div>
           </div>
@@ -2311,22 +2685,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </button>
           </form>
 
-          <div className="mt-4 pt-4 border-t border-slate-100 space-y-2.5">
-            <button
-              type="button"
-              disabled={googleAuthBusy}
-              onClick={() => handleGoogleAdminDirectSignIn('setup')}
-              className="w-full h-10 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>
-                {googleAuthBusy
-                  ? 'Google যাচাই চলছে...'
-                  : 'Google অ্যাডমিন দিয়ে সরাসরি প্রবেশ (mollaifrim92@gmail.com)'}
-              </span>
-            </button>
+          <div className="mt-4 pt-4 border-t border-slate-100">
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              নিরাপত্তার জন্য এই পাসওয়ার্ড ও রিকভারি পিন সল্টেড SHA-256 হ্যাশ হিসেবে সংরক্ষিত হবে। প্রোডাকশনে <span className="font-mono-nums font-semibold">VITE_ADMIN_PASSWORD_HASH</span> এনভায়রনমেন্ট ভেরিয়েবল সেট করাও সমর্থিত।
+              নিরাপত্তার জন্য এই পাসওয়ার্ড ও রিকভারি পিন সল্টেড SHA-256 হ্যাশ হিসেবে সংরক্ষিত হবে।
             </p>
           </div>
         </div>
@@ -2493,7 +2854,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               {!googleVerifiedEmail ? (
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs text-slate-700">
                   <p className="leading-relaxed">
-                    অ্যাডমিন Google অ্যাকাউন্ট (<span className="font-mono-nums font-semibold">mollaifrim92@gmail.com</span>) দিয়ে সাইন-ইন যাচাই করলে সাথে সাথে নতুন পাসওয়ার্ড ও রিকভারি পিন সেট করতে পারবেন।
+                    অনুমোদিত অ্যাডমিন Google অ্যাকাউন্ট দিয়ে সাইন-ইন যাচাই করলে সাথে সাথে নতুন পাসওয়ার্ড ও রিকভারি পিন সেট করতে পারবেন।
                   </p>
                   {forgotError && (
                     <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
@@ -2517,7 +2878,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               ) : (
                 <form onSubmit={handleAdminGoogleReset} className="space-y-3">
                   <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
-                    যাচাইকৃত অ্যাডমিন: {googleVerifiedEmail}
+                    যাচাইকৃত অ্যাডমিন: অনুমোদিত Google অ্যাকাউন্ট
                   </div>
                   {forgotNotice && (
                     <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
@@ -2646,19 +3007,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {adminBusy ? 'যাচাই করা হচ্ছে...' : 'লগইন করুন · Sign In'}
           </button>
 
-          <button
-            type="button"
-            disabled={googleAuthBusy}
-            onClick={() => handleGoogleAdminDirectSignIn('login')}
-            className="w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>
-              {googleAuthBusy
-                ? 'Google যাচাই চলছে...'
-                : 'Google অ্যাডমিন অ্যাকাউন্ট দিয়ে প্রবেশ (mollaifrim92@gmail.com)'}
-            </span>
-          </button>
+          {connectionMode === 'firestore' && (
+            <button
+              type="button"
+              disabled={googleAuthBusy}
+              onClick={() => handleGoogleAdminDirectSignIn('login')}
+              className="w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>
+                {googleAuthBusy
+                  ? 'অফিস অ্যাকাউন্ট যাচাই চলছে...'
+                  : 'অফিস Google অ্যাকাউন্ট দিয়ে প্রবেশ করুন (Boss & Staff)'}
+              </span>
+            </button>
+          )}
 
           <div className="flex items-center justify-center pt-1">
             <button
@@ -2679,7 +3042,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </form>
 
         <div className="mt-4 pt-4 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
-          সুরক্ষিত অ্যাডমিন প্যানেল: ৫ বার ভুল পাসওয়ার্ড দিলে ব্রুট-ফোর্স সুরক্ষায় লগইন ৩ মিনিটের জন্য লক হবে। লাইভ ডাটাবেস পরিবর্তন করতে অনুমোদিত Google অ্যাডমিন যাচাই প্রয়োজন।
+          সুরক্ষিত অফিস প্যানেল: শুধুমাত্র গতি রাইডের অফিস বস ও অনুমোদিত স্টাফ প্রবেশ করতে পারবেন। লাইভ ডাটাবেস পরিবর্তন করতে অফিস Google যাচাই প্রয়োজন।
         </div>
       </div>
     );
@@ -2723,7 +3086,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <span className="text-slate-300">·</span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
                   <ShieldCheck className="w-3 h-3" />
-                  RBAC Verified
+                  {isBossUser
+                    ? 'অফিস বস · Boss'
+                    : `স্টাফ · ${effectiveOfficeProfile?.name || 'Office Staff'}`}
                 </span>
               </>
             )}
@@ -2744,14 +3109,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <button
             type="button"
             disabled={Boolean(zipProgress)}
-            onClick={handleDownloadAllFilesZip}
+            onClick={handleDownloadUserRiderZip}
             className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
           >
             <Archive className="w-3.5 h-3.5" />
             <span>
-              {zipProgress
-                ? `ZIP (${zipProgress.percent}%)`
-                : 'Download All Files (.ZIP)'}
+              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'যাত্রী ও রাইডার (.ZIP)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={Boolean(zipProgress)}
+            onClick={handleDownloadAdminStandaloneZip}
+            className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+          >
+            <Archive className="w-3.5 h-3.5 text-emerald-400" />
+            <span>
+              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'অ্যাডমিন ও ডেটা (.ZIP)'}
             </span>
           </button>
 
@@ -2789,6 +3164,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <button
             type="button"
             onClick={() => {
+              explicitLogoutRef.current = true;
+              setOfficeVerified(false);
+              setVerifiedOfficeProfile(null);
               revokeAdminSession();
               onAdminAuthenticated(null);
               if (auth) {
@@ -2810,11 +3188,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <div>
               <div className="font-bold">
-                লাইভ ডাটাবেস পরিবর্তন (RBAC) সক্রিয় করতে Google অ্যাডমিন যাচাই করুন
+                লাইভ ডাটাবেস পরিবর্তন (RBAC) সক্রিয় করতে অফিস Google অ্যাকাউন্ট যাচাই করুন
               </div>
               <div className="text-[11px] text-amber-800 mt-0.5">
-                রাইডার অনুমোদন, ভাড়া পরিবর্তন, লোকেশন যোগ/সম্পাদনা ও কমিশন সেভ করার জন্য{' '}
-                <span className="font-mono-nums font-semibold">mollaifrim92@gmail.com</span> দিয়ে Firebase যাচাই প্রয়োজন।
+                রাইডার অনুমোদন, ভাড়া পরিবর্তন, রাইড ডিসপ্যাচ ও কমিশন সেভ করার জন্য গতি রাইডের অফিস বস বা অনুমোদিত স্টাফ Google অ্যাকাউন্ট দিয়ে Firebase যাচাই প্রয়োজন।
               </div>
             </div>
           </div>
@@ -2825,7 +3202,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             className="h-9 px-3.5 rounded-xl bg-amber-900 hover:bg-amber-950 disabled:bg-amber-400 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>{googleAuthBusy ? 'যাচাই চলছে...' : 'Google অ্যাডমিন যাচাই করুন'}</span>
+            <span>{googleAuthBusy ? 'যাচাই চলছে...' : 'অফিস Google যাচাই করুন'}</span>
           </button>
         </div>
       )}
@@ -2960,6 +3337,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               icon: LocateFixed,
             },
             { id: 'zones', label: `সার্ভিস জোন (${faresZones.zones.length})`, icon: MapPin },
+            { id: 'staff', label: `অফিস বস ও স্টাফ (${staffAccounts.length})`, icon: Briefcase },
             { id: 'publish', label: 'ডাউনলোড ও পাবলিশ', icon: Rocket },
           ] as const
         ).map((item) => {
@@ -3124,12 +3502,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <th className="py-3 px-3.5 font-semibold">নির্ধারিত রাইডার</th>
                     <th className="py-3 px-3.5 font-semibold text-right">ভাড়া ও কমিশন</th>
                     <th className="py-3 px-3.5 font-semibold">অবস্থা</th>
+                    <th className="py-3 px-3.5 font-semibold text-right">অ্যাকশন · Control</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredRides.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                      <td colSpan={7} className="py-8 text-center text-slate-500">
                         কোনো রাইড পাওয়া যায়নি।
                       </td>
                     </tr>
@@ -3144,13 +3523,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       const statusBn =
                         r.status === 'searching'
                           ? 'অপেক্ষমাণ'
-                          : r.status === 'accepted' ||
-                              r.status === 'arrived' ||
-                              r.status === 'on_trip'
-                            ? 'চলমান'
-                            : r.status === 'completed'
-                              ? 'সম্পন্ন'
-                              : 'বাতিল';
+                          : r.status === 'accepted'
+                            ? 'গৃহীত (Accepted)'
+                            : r.status === 'arrived'
+                              ? 'রাইডার এসেছেন'
+                              : r.status === 'on_trip'
+                                ? 'ট্রিপ চলমান'
+                                : r.status === 'completed'
+                                  ? 'সম্পন্ন'
+                                  : 'বাতিল';
                       const tripComm =
                         typeof r.commissionAmount === 'number'
                           ? r.commissionAmount
@@ -3160,6 +3541,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               stats.commissionMode,
                               stats.fixedCommissionAmount
                             );
+                      const approvedDrivers = drivers
+                        .filter((d) => d.status === 'approved')
+                        .sort((a, b) => {
+                          const aMatch = Number(a.vehicleType === r.vehicleType);
+                          const bMatch = Number(b.vehicleType === r.vehicleType);
+                          if (aMatch !== bMatch) return bMatch - aMatch;
+                          return Number(Boolean(b.isOnline)) - Number(Boolean(a.isOnline));
+                        });
+                      const selectedAssignDriverId = rideAssignMap[r.id] || '';
+                      const isRideBusy = rideActionBusyId === r.id;
+
                       return (
                         <tr
                           key={r.id}
@@ -3258,6 +3650,156 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 {r.ratingByPassenger}
                               </div>
                             )}
+                          </td>
+                          <td className="py-3 px-3.5 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {r.status === 'searching' && onAdminAssignDriverToRide && (
+                                <div className="inline-flex items-center gap-1">
+                                  <select
+                                    value={selectedAssignDriverId}
+                                    onChange={(e) =>
+                                      setRideAssignMap((prev) => ({
+                                        ...prev,
+                                        [r.id]: e.target.value,
+                                      }))
+                                    }
+                                    className="h-7 max-w-[145px] px-1.5 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-800"
+                                    aria-label="রাইডার নির্বাচন করুন"
+                                  >
+                                    <option value="">রাইডার বাছাই...</option>
+                                    {approvedDrivers.map((ad) => (
+                                      <option key={ad.id} value={ad.id}>
+                                        {ad.name} ({ad.vehicleType}
+                                        {ad.isOnline ? ' · অন' : ''})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={isRideBusy || !selectedAssignDriverId}
+                                    onClick={async () => {
+                                      if (!ensureAdminSession() || !selectedAssignDriverId) return;
+                                      const rbacOk = await ensureGoogleAdminForWrite('banner');
+                                      if (!rbacOk) return;
+                                      setRideActionBusyId(r.id);
+                                      setActionErrorBanner('');
+                                      try {
+                                        await onAdminAssignDriverToRide(r.id, selectedAssignDriverId);
+                                        setRideAssignMap((prev) => {
+                                          const copy = { ...prev };
+                                          delete copy[r.id];
+                                          return copy;
+                                        });
+                                        showExportToast('রাইডে রাইডার নির্ধারণ করা হয়েছে।');
+                                      } catch (err) {
+                                        setActionErrorBanner(
+                                          formatAdminError(err, 'রাইডার নির্ধারণ করা যায়নি।')
+                                        );
+                                      } finally {
+                                        setRideActionBusyId(null);
+                                      }
+                                    }}
+                                    className="h-7 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    title="রাইডার নির্ধারণ করুন"
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    <span>দিন</span>
+                                  </button>
+                                </div>
+                              )}
+
+                              {onAdminUpdateRideStatus &&
+                                (r.status === 'accepted' ||
+                                  r.status === 'arrived' ||
+                                  r.status === 'on_trip') && (
+                                  <button
+                                    type="button"
+                                    disabled={isRideBusy}
+                                    onClick={async () => {
+                                      if (!ensureAdminSession()) return;
+                                      const rbacOk = await ensureGoogleAdminForWrite('banner');
+                                      if (!rbacOk) return;
+                                      const nextStatus: RideStatus =
+                                        r.status === 'accepted'
+                                          ? 'arrived'
+                                          : r.status === 'arrived'
+                                            ? 'on_trip'
+                                            : 'completed';
+                                      setRideActionBusyId(r.id);
+                                      setActionErrorBanner('');
+                                      try {
+                                        await onAdminUpdateRideStatus(r.id, nextStatus);
+                                        showExportToast('রাইড স্ট্যাটাস আপডেট হয়েছে।');
+                                      } catch (err) {
+                                        setActionErrorBanner(
+                                          formatAdminError(err, 'রাইড স্ট্যাটাস পরিবর্তন করা যায়নি।')
+                                        );
+                                      } finally {
+                                        setRideActionBusyId(null);
+                                      }
+                                    }}
+                                    className="h-7 px-2 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {r.status === 'accepted'
+                                      ? 'এসেছেন'
+                                      : r.status === 'arrived'
+                                        ? 'ট্রিপ শুরু'
+                                        : 'সম্পন্ন'}
+                                  </button>
+                                )}
+
+                              {onAdminUpdateRideStatus &&
+                                ['searching', 'accepted', 'arrived', 'on_trip'].includes(r.status) && (
+                                  <button
+                                    type="button"
+                                    disabled={isRideBusy}
+                                    onClick={() => {
+                                      if (!ensureAdminSession()) return;
+                                      setConfirmDialog({
+                                        title: 'রাইড বাতিল নিশ্চিত করুন',
+                                        message: `আপনি কি যাত্রী "${r.passengerName}"-এর (${r.pickup} → ${r.dropoff}) রাইডটি বাতিল করতে চান?`,
+                                        confirmLabel: 'হ্যাঁ, বাতিল করুন',
+                                        danger: true,
+                                        onConfirm: async () => {
+                                          const rbacOk = await ensureGoogleAdminForWrite('banner');
+                                          if (!rbacOk) return;
+                                          await onAdminUpdateRideStatus(r.id, 'cancelled');
+                                          showExportToast('রাইডটি বাতিল করা হয়েছে।');
+                                        },
+                                      });
+                                    }}
+                                    className="h-7 px-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    বাতিল
+                                  </button>
+                                )}
+
+                              {onAdminDeleteRide && (
+                                <button
+                                  type="button"
+                                  disabled={isRideBusy}
+                                  onClick={() => {
+                                    if (!ensureAdminSession()) return;
+                                    setConfirmDialog({
+                                      title: 'রাইড রেকর্ড মুছে ফেলা নিশ্চিত করুন',
+                                      message: `আপনি কি "${r.passengerName}"-এর (${r.pickup} → ${r.dropoff}) রাইডটি স্থায়ীভাবে মুছে ফেলতে চান?`,
+                                      confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
+                                      danger: true,
+                                      onConfirm: async () => {
+                                        const rbacOk = await ensureGoogleAdminForWrite('banner');
+                                        if (!rbacOk) return;
+                                        await onAdminDeleteRide(r.id);
+                                        showExportToast('রাইড রেকর্ড মুছে ফেলা হয়েছে।');
+                                      },
+                                    });
+                                  }}
+                                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                                  title="রাইড মুছে ফেলুন"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -3398,7 +3940,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {users.map((u) => (
                     <tr key={u.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-3.5 font-semibold text-slate-900">{u.name}</td>
+                      <td className="py-3 px-3.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPassengerDetailId(u.id)}
+                          className="text-left font-semibold text-slate-900 hover:text-emerald-700 underline decoration-dotted decoration-slate-300 cursor-pointer"
+                        >
+                          {u.name}
+                        </button>
+                      </td>
                       <td className="py-3 px-3.5 font-mono-nums text-slate-700">{u.phone}</td>
                       <td className="py-3 px-3.5 font-mono-nums text-slate-500">
                         {isHashedPassword(u.password) ? 'সুরক্ষিত (Protected)' : u.password}
@@ -3414,6 +3964,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </td>
                       <td className="py-3 px-3.5 text-right">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPassengerDetailId(u.id)}
+                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            title="বিস্তারিত দেখুন"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>বিস্তারিত</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -3433,6 +3992,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             type="button"
                             onClick={async () => {
                               if (!ensureAdminSession()) return;
+                              const rbacOk = await ensureGoogleAdminForWrite('banner');
+                              if (!rbacOk) return;
                               setActionErrorBanner('');
                               try {
                                 await onUpdateUser(u.id, {
@@ -3469,11 +4030,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
                                 danger: true,
                                 onConfirm: async () => {
+                                  const rbacOk = await ensureGoogleAdminForWrite('banner');
+                                  if (!rbacOk) return;
                                   await onDeleteUser(u.id);
                                   if (editingUserId === u.id) {
                                     setEditingUserId(null);
                                     setUserForm({ name: '', phone: '', password: '' });
                                     setUserFormError('');
+                                  }
+                                  if (selectedPassengerDetailId === u.id) {
+                                    setSelectedPassengerDetailId(null);
                                   }
                                   showExportToast(`যাত্রী "${u.name}"-কে মুছে ফেলা হয়েছে।`);
                                 },
@@ -4768,7 +5334,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       {connectionMode === 'firestore' && !isFirebaseAdminConnected && (
                         <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
                           <span>
-                            লাইভ ডাটাবেসে অনুমোদন সেভ করতে Google অ্যাডমিন (mollaifrim92@gmail.com) যাচাই প্রয়োজন — নিচের বাটনে ক্লিক করলে যাচাই পপ-আপ খুলবে।
+                            লাইভ ডাটাবেসে অনুমোদন সেভ করতে অনুমোদিত Google অ্যাডমিন অ্যাকাউন্ট যাচাই প্রয়োজন — নিচের বাটনে ক্লিক করলে যাচাই পপ-আপ খুলবে।
                           </span>
                           <button
                             type="button"
@@ -6677,30 +7243,103 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* 6. EXPORT & APP PUBLISH CENTER */}
         {tab === 'publish' && (
           <div className="space-y-6">
-            {/* Prominent Download All Files (.ZIP) Banner */}
-            <section className="p-4 rounded-2xl border border-emerald-300 bg-emerald-50/80 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="text-sm font-extrabold text-emerald-950 flex items-center gap-2">
+            {/* Separate Netlify-Ready ZIP Archives */}
+            <section className="space-y-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                   <Archive className="w-4 h-4 text-emerald-700" />
-                  <span>সম্পূর্ণ প্রজেক্ট ও ডেটা আর্কাইভ · Download All Files (.ZIP)</span>
-                </div>
-                <p className="text-xs text-emerald-900/80">
-                  সব সোর্স কোড, PWA আইকন, পাবলিশ কনফিগ এবং লাইভ CSV/JSON ডেটাবেস স্ন্যাপশট একসাথে .ZIP ফাইলে ডাউনলোড করুন।
+                  <span>আলাদা Netlify রেডি .ZIP প্যাকেজ · Separate Netlify Deploy ZIPs</span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  যাত্রী ও রাইডার অ্যাপ এবং অফিস অ্যাডমিন প্যানেল সম্পূর্ণ আলাদা ও অটুটভাবে Netlify-তে পাবলিশ করার জন্য নিচের .ZIP ফাইল ডাউনলোড করে Extract করুন। কোনো কোড বা ডেটা বাদ পড়বে না।
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={Boolean(zipProgress)}
-                onClick={handleDownloadAllFilesZip}
-                className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer shadow-sm shrink-0"
-              >
-                <Archive className="w-4 h-4" />
-                <span>
-                  {zipProgress
-                    ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                    : 'Download All Files (.ZIP)'}
-                </span>
-              </button>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+                {/* 1. User + Rider Standalone ZIP */}
+                <div className="p-4 rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-bold">
+                      ১. পাবলিক অ্যাপ (Netlify Ready)
+                    </div>
+                    <div className="text-sm font-extrabold text-emerald-950">
+                      যাত্রী ও রাইডার অ্যাপ (.ZIP)
+                    </div>
+                    <p className="text-xs text-emerald-900/85 leading-relaxed">
+                      শুধুমাত্র যাত্রী (Passenger) ও রাইডার (Rider) অ্যাপের সব কোড, ইমেজ, আইকন, Firebase কনফিগ ও netlify.toml — অ্যাডমিন প্যানেলের কোনো ফাইল নেই। সরাসরি Extract করে Netlify-তে পাবলিশ করুন।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(zipProgress)}
+                    onClick={handleDownloadUserRiderZip}
+                    className="w-full h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                  >
+                    <Archive className="w-4 h-4" />
+                    <span>
+                      {zipProgress
+                        ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
+                        : 'যাত্রী ও রাইডার ZIP ডাউনলোড'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* 2. Office Admin + Full Data Standalone ZIP */}
+                <div className="p-4 rounded-2xl border-2 border-slate-800 bg-slate-900 text-white flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
+                      ২. অফিস কন্ট্রোল + সব ডেটা
+                    </div>
+                    <div className="text-sm font-extrabold text-white">
+                      অ্যাডমিন প্যানেল ও গুরুত্বপূর্ণ ডেটা (.ZIP)
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      শুধুমাত্র অফিস বস ও স্টাফদের আলাদা অ্যাডমিন ওয়েবসাইট (Extract করে আলাদা Netlify সাইটে দেওয়ার জন্য) + সব ৮টি কালেকশনের সম্পূর্ণ লাইভ ডেটাবেস ব্যাকআপ (CSV ও JSON)।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(zipProgress)}
+                    onClick={handleDownloadAdminStandaloneZip}
+                    className="w-full h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                  >
+                    <Archive className="w-4 h-4" />
+                    <span>
+                      {zipProgress
+                        ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
+                        : 'অ্যাডমিন ও সব ডেটা ZIP ডাউনলোড'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* 3. Complete Combined Archive */}
+                <div className="p-4 rounded-2xl border border-slate-200 bg-white flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
+                      ৩. সম্পূর্ণ ব্যাকআপ আর্কাইভ
+                    </div>
+                    <div className="text-sm font-extrabold text-slate-900">
+                      সব ফাইল একত্রে (.ZIP)
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      মাল্টি-পেজ প্রজেক্টের সমস্ত সোর্স ফাইল (<span className="font-mono-nums">/</span> + <span className="font-mono-nums">/office-admin</span>), PWA আইকন এবং সব লাইভ ডেটা একসাথে একটি কম্বাইন্ড আর্কাইভ হিসেবে সংরক্ষণ করুন।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(zipProgress)}
+                    onClick={handleDownloadAllFilesZip}
+                    className="w-full h-11 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Archive className="w-4 h-4 text-emerald-700" />
+                    <span>
+                      {zipProgress
+                        ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
+                        : 'Download All Files (.ZIP)'}
+                    </span>
+                  </button>
+                </div>
+              </div>
             </section>
 
             {/* Section A: Full Data Export & Backups */}
@@ -6708,7 +7347,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    সব ডেটা ডাউনলোড ও ব্যাকআপ · All Data Export & Backup
+                    সব গুরুত্বপূর্ণ ডেটা ডাউনলোড ও ব্যাকআপ · All Data Export & Backup
                   </h3>
                   <p className="text-xs text-slate-500">
                     Excel-এ খোলার জন্য UTF-8 CSV অথবা ব্যাকআপের জন্য সম্পূর্ণ JSON ফাইল ডাউনলোড করুন।
@@ -6844,6 +7483,133 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     Config JSON ডাউনলোড
                   </button>
                 </div>
+
+                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">লোকেশন ও স্ট্যান্ড · Locations</div>
+                    <div className="text-[11px] text-slate-500 font-mono-nums">
+                      {locations.length} টি স্থান
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadLocationsCsv}
+                      className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!ensureAdminSession()) return;
+                        downloadJsonFile(`goti-ride-locations-${dateStamp()}.json`, locations);
+                        showExportToast('লোকেশন JSON ডাউনলোড হয়েছে।');
+                      }}
+                      className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <FileJson className="w-3.5 h-3.5 text-emerald-600" />
+                      JSON
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">ওয়ালেট টপ-আপ · Wallet Top-ups</div>
+                    <div className="text-[11px] text-slate-500 font-mono-nums">
+                      {walletTopUps.length} টি রিকোয়েস্ট
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadWalletTopUpsCsv}
+                      className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!ensureAdminSession()) return;
+                        downloadJsonFile(`goti-ride-wallet-topups-${dateStamp()}.json`, walletTopUps);
+                        showExportToast('ওয়ালেট টপ-আপ JSON ডাউনলোড হয়েছে।');
+                      }}
+                      className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <FileJson className="w-3.5 h-3.5 text-emerald-600" />
+                      JSON
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">কমিশন পেমেন্ট · Commission</div>
+                    <div className="text-[11px] text-slate-500 font-mono-nums">
+                      {commissionPayments.length} টি লেনদেন
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadCommissionPaymentsCsv}
+                      className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!ensureAdminSession()) return;
+                        downloadJsonFile(
+                          `goti-ride-commission-payments-${dateStamp()}.json`,
+                          commissionPayments
+                        );
+                        showExportToast('কমিশন পেমেন্ট JSON ডাউনলোড হয়েছে।');
+                      }}
+                      className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <FileJson className="w-3.5 h-3.5 text-emerald-600" />
+                      JSON
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">অফিস স্টাফ · Office Staff</div>
+                    <div className="text-[11px] text-slate-500 font-mono-nums">
+                      {staffAccounts.length} জন অনুমোদিত
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadStaffAccountsCsv}
+                      className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!ensureAdminSession()) return;
+                        downloadJsonFile(`goti-ride-staff-${dateStamp()}.json`, staffAccounts);
+                        showExportToast('অফিস স্টাফ JSON ডাউনলোড হয়েছে।');
+                      }}
+                      className="flex-1 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <FileJson className="w-3.5 h-3.5 text-emerald-600" />
+                      JSON
+                    </button>
+                  </div>
+                </div>
               </div>
             </section>
 
@@ -6901,7 +7667,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         if (!ensureAdminSession()) return;
                         downloadTextFile(
                           '_redirects',
-                          '/* /index.html 200\n',
+                          '/office-admin /office-admin.html 200\n/office-admin/ /office-admin.html 200\n/* /index.html 200\n',
                           'text/plain;charset=utf-8'
                         );
                         showExportToast('Netlify _redirects ফাইল ডাউনলোড হয়েছে।');
@@ -7052,27 +7818,470 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   অ্যাপ পাবলিশ করার সংক্ষিপ্ত নির্দেশনা · Publish & Netlify Checklist
                 </div>
                 <p>
-                  ১. <strong>Netlify Deployment (404 সমাধান):</strong> বিল্ড কমান্ড{' '}
-                  <span className="font-mono-nums font-semibold">npm run build</span> এবং Publish directory{' '}
-                  <span className="font-mono-nums font-semibold">dist</span> দিন। <span className="font-mono-nums">dist/</span>-এর ভেতরে{' '}
-                  <span className="font-mono-nums">index.html</span> ও <span className="font-mono-nums">_redirects</span> (<span className="font-mono-nums">/* /index.html 200</span>) স্বয়ংক্রিয়ভাবে যুক্ত আছে।
+                  ১. <strong>Netlify আলাদা পাবলিশ:</strong> উপরের <strong>যাত্রী ও রাইডার ZIP</strong> Extract করে পাবলিক Netlify সাইটে (<span className="font-mono-nums font-semibold">npm run build</span> → <span className="font-mono-nums font-semibold">dist</span>) এবং <strong>অ্যাডমিন ও ডেটা ZIP</strong> Extract করে আলাদা প্রাইভেট Netlify সাইটে পাবলিশ করতে পারবেন—দুটি সাইটই একই Firebase ডাটাবেসে রিয়েল-টাইম কাজ করবে।
                 </p>
                 <p>
-                  ২. <strong>Google Play Store (Android APK / AAB):</strong>{' '}
-                  <span className="font-mono-nums">pwabuilder.com</span> বা{' '}
-                  <span className="font-mono-nums">Bubblewrap CLI</span>-তে এই অ্যাপের URL এবং উপরের{' '}
-                  <span className="font-mono-nums">manifest.json</span>,{' '}
-                  <span className="font-mono-nums">512×512</span> আইকন ও{' '}
-                  <span className="font-mono-nums">assetlinks.json</span> ব্যবহার করে সাইনড AAB/APK তৈরি করুন।
+                  ২. <strong>Firebase Authorized Domains:</strong> নতুন Netlify সাইট পাবলিশ করার পর Firebase Console → Authentication → Settings → Authorized domains-এ আপনার Netlify ডোমেইন যুক্ত করলে অফিস Google লগইন সাথে সাথে কাজ করবে।
                 </p>
                 <p>
-                  ৩. <strong>ডাটাবেস ব্যাকআপ:</strong> পাবলিশ বা আপডেটের আগে &quot;সম্পূর্ণ ব্যাকআপ ডাউনলোড (Full JSON)&quot; সংরক্ষণ করুন।
+                  ৩. <strong>Google Play Store & ডাটাবেস ব্যাকআপ:</strong> <span className="font-mono-nums">pwabuilder.com</span> বা <span className="font-mono-nums">Bubblewrap CLI</span>-তে আপনার পাবলিক URL ও উপরের <span className="font-mono-nums">manifest.json</span> দিয়ে APK/AAB তৈরি করুন এবং নিয়মিত সম্পূর্ণ ডেটা ZIP/JSON ব্যাকআপ রাখুন।
                 </p>
               </div>
             </section>
           </div>
         )}
+
+        {/* 7. OFFICE BOSS & STAFF ACCESS CONTROL */}
+        {tab === 'staff' && (
+          <div className="space-y-5">
+            <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Briefcase className="w-4 h-4 text-emerald-600" />
+                  <span>অফিস বস ও স্টাফ অ্যাক্সেস কন্ট্রোল · Boss &amp; Staff Management</span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  এখান থেকে গতি রাইডের অফিস বস তাঁর বিশ্বস্ত স্টাফদের Google/Gmail অ্যাকাউন্ট যোগ করলে, শুধুমাত্র সেই স্টাফরা <span className="font-mono-nums font-semibold">/office-admin</span> প্যানেলে প্রবেশ করে যাত্রী ও রাইডারদের সবকিছু পরিচালনা করতে পারবেন।
+                </p>
+              </div>
+              <span
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
+                  isBossUser
+                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                {isBossUser ? 'আপনি: অফিস বস (Boss)' : 'আপনি: অফিস স্টাফ (Staff)'}
+              </span>
+            </div>
+
+            {!isBossUser ? (
+              <div className="p-5 rounded-2xl border border-amber-200 bg-amber-50/70 space-y-2 text-xs text-amber-900">
+                <div className="font-bold text-sm">স্টাফ প্রোফাইল ও অনুমতি</div>
+                <p>
+                  আপনি বর্তমানে সক্রিয় অফিস স্টাফ হিসেবে লগইন আছেন ({effectiveOfficeProfile?.name || 'Staff'} · {effectiveOfficeProfile?.designation || 'অফিস স্টাফ'})। স্টাফ অ্যাকাউন্ট যোগ বা বাতিল করার অধিকার শুধুমাত্র গতি রাইডের প্রধান অফিস বসের (Boss)।
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!ensureAdminSession() || !onCreateStaffAccount || staffSaving) return;
+                    setStaffFormError('');
+                    const rbacOk = await ensureGoogleAdminForWrite('banner');
+                    if (!rbacOk) return;
+                    setStaffSaving(true);
+                    try {
+                      const created = await onCreateStaffAccount({
+                        name: staffForm.name,
+                        email: staffForm.email,
+                        designation: staffForm.designation,
+                        phone: staffForm.phone || undefined,
+                        role: staffForm.role,
+                      });
+                      setStaffForm({
+                        name: '',
+                        email: '',
+                        designation: '',
+                        phone: '',
+                        role: 'staff',
+                      });
+                      showExportToast(
+                        `অফিস স্টাফ "${created.name}" (${created.email}) সফলভাবে যুক্ত হয়েছে!`
+                      );
+                    } catch (err) {
+                      setStaffFormError(
+                        formatAdminError(err, 'স্টাফ অ্যাকাউন্ট যোগ করা যায়নি।')
+                      );
+                    } finally {
+                      setStaffSaving(false);
+                    }
+                  }}
+                  className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3 h-fit"
+                >
+                  <h3 className="text-sm font-bold text-slate-900">
+                    নতুন অফিস স্টাফ যোগ · Add Office Staff
+                  </h3>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      স্টাফের নাম · Full Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={staffForm.name}
+                      onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })}
+                      placeholder="যেমন: মো. হাসান"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Google / Gmail ইমেইল *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={staffForm.email}
+                      onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })}
+                      placeholder="staff.name@gmail.com"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      পদবি · Designation *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={staffForm.designation}
+                      onChange={(e) =>
+                        setStaffForm({ ...staffForm, designation: e.target.value })
+                      }
+                      placeholder="যেমন: অপারেশন ম্যানেজার / ডিসপ্যাচার"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        মোবাইল (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="tel"
+                        value={staffForm.phone}
+                        onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })}
+                        placeholder="017XXXXXXXX"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        ভূমিকা · Role
+                      </label>
+                      <select
+                        value={staffForm.role}
+                        onChange={(e) =>
+                          setStaffForm({ ...staffForm, role: e.target.value as StaffRole })
+                        }
+                        className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+                      >
+                        <option value="staff">অফিস স্টাফ (Staff)</option>
+                        <option value="boss">সহ-বস (Co-Boss)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {staffFormError && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700">
+                      {staffFormError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={staffSaving}
+                    className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>{staffSaving ? 'সংরক্ষণ হচ্ছে...' : 'অফিস স্টাফ যোগ করুন'}</span>
+                  </button>
+                </form>
+
+                <div className="lg:col-span-2 space-y-3 h-fit">
+                  <div className="p-3.5 rounded-2xl border border-emerald-200 bg-emerald-50/60 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-emerald-950">প্রধান অফিস বস (Owner Boss)</div>
+                      <div className="text-[11px] text-emerald-800">
+                        পূর্ণ মালিকানা ও নিয়ন্ত্রণ · সিস্টেমে স্থায়ীভাবে সুরক্ষিত
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold">
+                      সক্রিয় (Boss)
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                          <th className="py-3 px-3.5 font-semibold">নাম ও পদবি</th>
+                          <th className="py-3 px-3.5 font-semibold">Google ইমেইল</th>
+                          <th className="py-3 px-3.5 font-semibold">ভূমিকা ও অবস্থা</th>
+                          <th className="py-3 px-3.5 font-semibold text-right">অ্যাকশন</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {staffAccounts.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="py-8 text-center text-slate-500">
+                              এখনও কোনো অতিরিক্ত অফিস স্টাফ যোগ করা হয়নি। বাম পাশের ফর্ম থেকে স্টাফের Gmail যোগ করুন।
+                            </td>
+                          </tr>
+                        ) : (
+                          staffAccounts.map((st) => (
+                            <tr key={st.id} className="hover:bg-slate-50/70">
+                              <td className="py-3 px-3.5">
+                                <div className="font-semibold text-slate-900">{st.name}</div>
+                                <div className="text-[11px] text-slate-500">{st.designation}</div>
+                                {st.phone && (
+                                  <div className="text-[10px] text-slate-400 font-mono-nums">
+                                    {st.phone}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-3.5 font-mono-nums text-slate-700">
+                                {st.email}
+                              </td>
+                              <td className="py-3 px-3.5">
+                                <div className="font-semibold text-slate-800">
+                                  {st.role === 'boss' ? 'সহ-বস (Boss)' : 'অফিস স্টাফ'}
+                                </div>
+                                <div
+                                  className={`text-[11px] font-semibold ${
+                                    st.status === 'active' ? 'text-emerald-700' : 'text-rose-600'
+                                  }`}
+                                >
+                                  {st.status === 'active' ? 'সক্রিয়' : 'নিষ্ক্রিয়'}
+                                </div>
+                              </td>
+                              <td className="py-3 px-3.5 text-right">
+                                <div className="inline-flex items-center gap-1">
+                                  {onUpdateStaffAccount && (
+                                    <button
+                                      type="button"
+                                      disabled={staffActionBusyEmail === st.id}
+                                      onClick={async () => {
+                                        if (!ensureAdminSession()) return;
+                                        const rbacOk = await ensureGoogleAdminForWrite('banner');
+                                        if (!rbacOk) return;
+                                        setStaffActionBusyEmail(st.id);
+                                        setActionErrorBanner('');
+                                        try {
+                                          await onUpdateStaffAccount(st.id, {
+                                            status: st.status === 'active' ? 'disabled' : 'active',
+                                          });
+                                          showExportToast(
+                                            `স্টাফ "${st.name}"-এর অবস্থা আপডেট হয়েছে।`
+                                          );
+                                        } catch (err) {
+                                          setActionErrorBanner(
+                                            formatAdminError(err, 'স্টাফ অবস্থা পরিবর্তন করা যায়নি।')
+                                          );
+                                        } finally {
+                                          setStaffActionBusyEmail(null);
+                                        }
+                                      }}
+                                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                                        st.status === 'active'
+                                          ? 'bg-amber-50 hover:bg-amber-100 text-amber-700'
+                                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                      }`}
+                                    >
+                                      {st.status === 'active' ? 'নিষ্ক্রিয় করুন' : 'সক্রিয় করুন'}
+                                    </button>
+                                  )}
+                                  {onDeleteStaffAccount && (
+                                    <button
+                                      type="button"
+                                      disabled={staffActionBusyEmail === st.id}
+                                      onClick={() => {
+                                        if (!ensureAdminSession()) return;
+                                        setConfirmDialog({
+                                          title: 'স্টাফ অ্যাকাউন্ট অপসারণ নিশ্চিত করুন',
+                                          message: `আপনি কি অফিস স্টাফ "${st.name}" (${st.email})-কে প্যানেল থেকে অপসারণ করতে চান?`,
+                                          confirmLabel: 'হ্যাঁ, অপসারণ করুন',
+                                          danger: true,
+                                          onConfirm: async () => {
+                                            const rbacOk = await ensureGoogleAdminForWrite('banner');
+                                            if (!rbacOk) return;
+                                            await onDeleteStaffAccount(st.id);
+                                            showExportToast(`স্টাফ "${st.name}"-কে অপসারণ করা হয়েছে।`);
+                                          },
+                                        });
+                                      }}
+                                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      title="অপসারণ"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Passenger Full Profile & Trip History Modal */}
+      {selectedPassengerDetailId && (() => {
+        const pUser = users.find((u) => u.id === selectedPassengerDetailId);
+        if (!pUser) return null;
+        const pRides = rides
+          .filter((r) => r.passengerId === pUser.id)
+          .sort((a, b) => b.createdAt - a.createdAt);
+        const completedCount = pRides.filter((r) => r.status === 'completed').length;
+        const cancelledCount = pRides.filter((r) => r.status === 'cancelled').length;
+        const totalSpent = pRides
+          .filter((r) => r.status === 'completed')
+          .reduce((sum, r) => sum + (Number.isFinite(r.fare) ? r.fare : 0), 0);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setSelectedPassengerDetailId(null)}
+          >
+            <div
+              className="w-full max-w-2xl max-h-[85vh] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">{pUser.name}</h3>
+                  <div className="text-xs text-slate-500 font-mono-nums">
+                    {pUser.phone} · নিবন্ধন: {new Date(pUser.createdAt).toLocaleDateString('bn-BD')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPassengerDetailId(null)}
+                  className="p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
+                  aria-label="বন্ধ করুন"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="text-[11px] text-slate-500">অবস্থা</div>
+                    <div
+                      className={`font-bold mt-0.5 ${
+                        pUser.status === 'active' ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {pUser.status === 'active' ? 'সক্রিয়' : 'ব্লকড'}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="text-[11px] text-slate-500">মোট বুকিং</div>
+                    <div className="font-bold font-mono-nums text-slate-900 mt-0.5">
+                      {pRides.length} টি
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/70">
+                    <div className="text-[11px] text-emerald-700">সম্পন্ন · বাতিল</div>
+                    <div className="font-bold font-mono-nums text-emerald-900 mt-0.5">
+                      {completedCount} · {cancelledCount}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/70">
+                    <div className="text-[11px] text-amber-800">মোট খরচ</div>
+                    <div className="font-bold font-mono-nums text-amber-900 mt-0.5">
+                      ৳{totalSpent}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!ensureAdminSession()) return;
+                      const rbacOk = await ensureGoogleAdminForWrite('banner');
+                      if (!rbacOk) return;
+                      await onUpdateUser(pUser.id, {
+                        status: pUser.status === 'active' ? 'blocked' : 'active',
+                      });
+                      showExportToast(`যাত্রী "${pUser.name}"-এর অবস্থা আপডেট হয়েছে।`);
+                    }}
+                    className={`h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                      pUser.status === 'active'
+                        ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    }`}
+                  >
+                    {pUser.status === 'active' ? (
+                      <>
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>যাত্রী ব্লক করুন</span>
+                      </>
+                    ) : (
+                      <>
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>আনব্লক করুন</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUserId(pUser.id);
+                      setUserForm({
+                        name: pUser.name,
+                        phone: pUser.phone,
+                        password: isHashedPassword(pUser.password) ? '' : pUser.password,
+                      });
+                      setSelectedPassengerDetailId(null);
+                    }}
+                    className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>তথ্য সম্পাদনা করুন</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold text-slate-900">
+                    যাত্রীর ট্রিপ ইতিহাস ({pRides.length})
+                  </h4>
+                  {pRides.length === 0 ? (
+                    <div className="p-4 rounded-xl border border-slate-200 text-xs text-slate-500 text-center">
+                      এই যাত্রীর কোনো ট্রিপ পাওয়া যায়নি।
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden text-xs">
+                      {pRides.slice(0, 20).map((pr) => (
+                        <div key={pr.id} className="p-3 flex items-center justify-between gap-3">
+                          <div>
+                            <div className="font-semibold text-slate-800">
+                              {pr.pickup} → {pr.dropoff}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono-nums">
+                              {pr.vehicleType} · {pr.driverName || 'রাইডার নির্ধারিত হয়নি'} ·{' '}
+                              {new Date(pr.createdAt).toLocaleDateString('bn-BD')}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-bold font-mono-nums text-emerald-700">
+                              ৳{pr.fare}
+                            </div>
+                            <div className="text-[10px] font-semibold text-slate-500">
+                              {pr.status}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Admin Create / Add New Rider Modal */}
       <AdminAddRiderModal

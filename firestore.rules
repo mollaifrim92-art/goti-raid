@@ -12,6 +12,14 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidStaffEmail(emailId) {
+      return emailId is string
+        && emailId.size() >= 5
+        && emailId.size() <= 128
+        && emailId == emailId.lower()
+        && emailId.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -24,15 +32,57 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isOwnerBoss() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'mollaifrim92@gmail.com';
+    }
+
+    function isActiveStaffDoc() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower())).data.status == 'active';
+    }
+
+    function isBoss() {
+      return isOwnerBoss()
+        || (
+          isActiveStaffDoc()
+          && get(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower())).data.role == 'boss'
+        );
+    }
+
     function isAdmin() {
-      return isSignedIn() && (
-        (request.auth.token.email == 'mollaifrim92@gmail.com' && request.auth.token.email_verified == true) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isOwnerBoss()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || isActiveStaffDoc();
     }
 
     function isValidVehicleType(v) {
       return v in ['ভ্যান', 'ইজিবাইক', 'মটরবাইক', 'প্রাইভেট কার', 'এ্যাম্বুলেন্স'];
+    }
+
+    // Validation Blueprint: Office Boss & Staff Account
+    function isValidStaffAccount(data, staffEmail) {
+      return data.keys().hasAll(['id', 'email', 'name', 'designation', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'email', 'name', 'designation', 'phone',
+          'role', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == staffEmail
+        && data.email == staffEmail
+        && isValidStaffEmail(staffEmail)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 80
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && data.role in ['boss', 'staff']
+        && data.status in ['active', 'disabled']
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
     }
 
     // Validation Blueprint: Passenger User
@@ -265,9 +315,30 @@ service cloud.firestore {
       allow get: if isValidId(docId) && docId == 'connection';
     }
 
-    // Admin registry (Verified Admin App Accounts only)
+    // Legacy Admin registry (Verified Admin App Accounts only)
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+    }
+
+    // Office Boss & Staff Access Registry (Only Boss manages; Staff reads own record)
+    match /staff_accounts/{staffEmail} {
+      allow get: if isValidStaffEmail(staffEmail) && (
+        isBoss() ||
+        (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email.lower() == staffEmail)
+      );
+      allow list: if isOwnerBoss() && resource.data.createdAt > 0;
+      allow create: if isValidStaffEmail(staffEmail)
+        && isBoss()
+        && isValidStaffAccount(incoming(), staffEmail);
+      allow update: if isValidStaffEmail(staffEmail)
+        && isBoss()
+        && isValidStaffAccount(incoming(), staffEmail)
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidStaffEmail(staffEmail)
+        && isBoss()
+        && staffEmail != 'mollaifrim92@gmail.com';
     }
 
     // Collection: users (Passengers)

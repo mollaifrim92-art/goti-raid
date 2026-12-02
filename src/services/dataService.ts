@@ -1,3 +1,4 @@
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -60,6 +61,9 @@ import {
   Ride,
   RideMessage,
   RideStatus,
+  StaffAccount,
+  StaffRole,
+  StaffStatus,
   User,
   VehicleFare,
   WalletTopUpMethod,
@@ -82,14 +86,112 @@ import {
 } from '../utils/securityUtils';
 
 const AUTHORIZED_ADMIN_EMAIL = 'mollaifrim92@gmail.com';
+const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
-export function isVerifiedFirebaseAdmin(): boolean {
+let activeVerifiedStaffAccount: StaffAccount | null = null;
+
+export function isVerifiedOwnerBoss(): boolean {
   const user = auth?.currentUser;
   return Boolean(
     user &&
       user.emailVerified &&
       (user.email || '').toLowerCase() === AUTHORIZED_ADMIN_EMAIL
   );
+}
+
+export function isVerifiedBossAdmin(): boolean {
+  if (isVerifiedOwnerBoss()) return true;
+  const user = auth?.currentUser;
+  const email = (user?.email || '').toLowerCase();
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      activeVerifiedStaffAccount &&
+      activeVerifiedStaffAccount.email.toLowerCase() === email &&
+      activeVerifiedStaffAccount.status === 'active' &&
+      activeVerifiedStaffAccount.role === 'boss'
+  );
+}
+
+export function isVerifiedFirebaseAdmin(): boolean {
+  if (isVerifiedOwnerBoss()) return true;
+  const user = auth?.currentUser;
+  const email = (user?.email || '').toLowerCase();
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      activeVerifiedStaffAccount &&
+      activeVerifiedStaffAccount.email.toLowerCase() === email &&
+      activeVerifiedStaffAccount.status === 'active'
+  );
+}
+
+export function getVerifiedStaffAccount(): StaffAccount | null {
+  const user = auth?.currentUser;
+  if (!user || !user.emailVerified) return null;
+  const email = (user.email || '').toLowerCase();
+  if (email === AUTHORIZED_ADMIN_EMAIL) {
+    return {
+      id: AUTHORIZED_ADMIN_EMAIL,
+      email: AUTHORIZED_ADMIN_EMAIL,
+      name: 'গতি রাইড অফিস বস',
+      designation: 'প্রতিষ্ঠাতা ও প্রধান অ্যাডমিন (Boss)',
+      role: 'boss',
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+  }
+  if (
+    activeVerifiedStaffAccount &&
+    activeVerifiedStaffAccount.email.toLowerCase() === email &&
+    activeVerifiedStaffAccount.status === 'active'
+  ) {
+    return activeVerifiedStaffAccount;
+  }
+  return null;
+}
+
+export async function verifyOfficeGoogleAccount(rawEmail: string): Promise<{
+  authorized: boolean;
+  role?: StaffRole;
+  staff?: StaffAccount | null;
+}> {
+  const email = (rawEmail || '').trim().toLowerCase();
+  if (!email) return { authorized: false };
+  if (email === AUTHORIZED_ADMIN_EMAIL) {
+    const bossProfile: StaffAccount = {
+      id: AUTHORIZED_ADMIN_EMAIL,
+      email: AUTHORIZED_ADMIN_EMAIL,
+      name: 'গতি রাইড অফিস বস',
+      designation: 'প্রতিষ্ঠাতা ও প্রধান অ্যাডমিন (Boss)',
+      role: 'boss',
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    return { authorized: true, role: 'boss', staff: bossProfile };
+  }
+  if (!db) {
+    return { authorized: false };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'staff_accounts', email));
+    if (!snap.exists()) {
+      activeVerifiedStaffAccount = null;
+      return { authorized: false };
+    }
+    const staff = snap.data() as StaffAccount;
+    if (staff.status !== 'active') {
+      activeVerifiedStaffAccount = null;
+      return { authorized: false };
+    }
+    activeVerifiedStaffAccount = staff;
+    return { authorized: true, role: staff.role, staff };
+  } catch {
+    activeVerifiedStaffAccount = null;
+    return { authorized: false };
+  }
 }
 
 function needsNarail39Upgrade(zones?: Zone[]): boolean {
@@ -108,6 +210,7 @@ const LS_KEYS = {
   WALLET_TOPUPS: 'goti_ride_wallet_topups_v1',
   LOCATIONS: 'goti_ride_locations_v1',
   COMMISSION_PAYMENTS: 'goti_ride_comm_payments_v1',
+  STAFF_ACCOUNTS: 'goti_ride_staff_accounts_v1',
   MESSAGES_PREFIX: 'goti_ride_messages_v1_',
 };
 
@@ -382,7 +485,8 @@ function readLocalLocationsWithSeed(): CustomLocation[] {
   return merged;
 }
 
-export function useGotiRideStore() {
+export function useGotiRideStore(options?: { enableStaffSync?: boolean }) {
+  const enableStaffSync = Boolean(options?.enableStaffSync);
   const [users, setUsers] = useState<User[]>(() => readLocal(LS_KEYS.USERS, DEFAULT_USERS));
   const [drivers, setDrivers] = useState<Driver[]>(() =>
     readLocal(LS_KEYS.DRIVERS, DEFAULT_DRIVERS)
@@ -398,6 +502,12 @@ export function useGotiRideStore() {
   const [commissionPayments, setCommissionPayments] = useState<CommissionPayment[]>(() =>
     readLocal<CommissionPayment[]>(LS_KEYS.COMMISSION_PAYMENTS, DEFAULT_COMMISSION_PAYMENTS)
   );
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>(() =>
+    readLocal<StaffAccount[]>(LS_KEYS.STAFF_ACCOUNTS, [])
+  );
+  const [currentOfficeProfile, setCurrentOfficeProfile] = useState<StaffAccount | null>(() =>
+    getVerifiedStaffAccount()
+  );
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('checking');
   const [connectionNote, setConnectionNote] = useState<string>('সংযোগ যাচাই হচ্ছে...');
 
@@ -408,6 +518,7 @@ export function useGotiRideStore() {
   const walletTopUpsRef = useRef<WalletTopUpRequest[]>(walletTopUps);
   const locationsRef = useRef<CustomLocation[]>(locations);
   const commissionPaymentsRef = useRef<CommissionPayment[]>(commissionPayments);
+  const staffAccountsRef = useRef<StaffAccount[]>(staffAccounts);
 
   usersRef.current = users;
   driversRef.current = drivers;
@@ -416,6 +527,7 @@ export function useGotiRideStore() {
   walletTopUpsRef.current = walletTopUps;
   locationsRef.current = locations;
   commissionPaymentsRef.current = commissionPayments;
+  staffAccountsRef.current = staffAccounts;
 
   const commitUsers = (next: User[]) => {
     usersRef.current = next;
@@ -451,6 +563,11 @@ export function useGotiRideStore() {
     commissionPaymentsRef.current = next;
     setCommissionPayments(next);
     writeLocal(LS_KEYS.COMMISSION_PAYMENTS, next);
+  };
+  const commitStaffAccounts = (next: StaffAccount[]) => {
+    staffAccountsRef.current = next;
+    setStaffAccounts(next);
+    writeLocal(LS_KEYS.STAFF_ACCOUNTS, next);
   };
 
   useEffect(() => {
@@ -662,6 +779,78 @@ export function useGotiRideStore() {
           }
         )
       );
+      if (enableStaffSync && auth) {
+        let staffDocUnsub: (() => void) | null = null;
+        let staffListUnsub: (() => void) | null = null;
+
+        const clearStaffWatchers = () => {
+          if (staffDocUnsub) {
+            staffDocUnsub();
+            staffDocUnsub = null;
+          }
+          if (staffListUnsub) {
+            staffListUnsub();
+            staffListUnsub = null;
+          }
+        };
+
+        const authUnsub = onAuthStateChanged(auth, (fbUser) => {
+          clearStaffWatchers();
+          if (!active) return;
+
+          if (!fbUser || !fbUser.emailVerified || !fbUser.email) {
+            activeVerifiedStaffAccount = null;
+            setCurrentOfficeProfile(null);
+            return;
+          }
+
+          const email = fbUser.email.trim().toLowerCase();
+          if (email === AUTHORIZED_ADMIN_EMAIL) {
+            activeVerifiedStaffAccount = null;
+            setCurrentOfficeProfile(getVerifiedStaffAccount());
+            staffListUnsub = onSnapshot(
+              query(collection(db!, 'staff_accounts'), where('createdAt', '>', 0)),
+              (snap) => {
+                const list = snap.docs.map((d) => d.data() as StaffAccount);
+                const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
+                commitStaffAccounts(sorted);
+              },
+              (err) => {
+                console.warn('Staff accounts list listener warning:', err);
+              }
+            );
+          } else {
+            staffDocUnsub = onSnapshot(
+              doc(db!, 'staff_accounts', email),
+              (snap) => {
+                if (!snap.exists()) {
+                  activeVerifiedStaffAccount = null;
+                  setCurrentOfficeProfile(null);
+                  return;
+                }
+                const data = snap.data() as StaffAccount;
+                if (data.status === 'active') {
+                  activeVerifiedStaffAccount = data;
+                  setCurrentOfficeProfile(data);
+                } else {
+                  activeVerifiedStaffAccount = null;
+                  setCurrentOfficeProfile(null);
+                }
+              },
+              (err) => {
+                console.warn('Staff profile listener warning:', err);
+                activeVerifiedStaffAccount = null;
+                setCurrentOfficeProfile(null);
+              }
+            );
+          }
+        });
+
+        unsubs.push(() => {
+          clearStaffWatchers();
+          authUnsub();
+        });
+      }
     }
 
     init();
@@ -672,14 +861,14 @@ export function useGotiRideStore() {
       window.removeEventListener('storage', syncFromLocal);
       unsubs.forEach((u) => u());
     };
-  }, []);
+  }, [enableStaffSync]);
 
   // --- Admin Helper & Seed Sync ---
 
   function assertFirestoreAdminWriteReady() {
     if (connectionMode === 'firestore' && db && !isVerifiedFirebaseAdmin()) {
       throw new Error(
-        `ডাটাবেসে পরিবর্তন সেভ করতে উপরের ব্যানার থেকে Google অ্যাডমিন অ্যাকাউন্ট (${AUTHORIZED_ADMIN_EMAIL}) যাচাই করে নিন।`
+        'ডাটাবেসে পরিবর্তন সেভ করতে উপরের ব্যানার থেকে অনুমোদিত Google অ্যাডমিন অ্যাকাউন্ট যাচাই করে নিন।'
       );
     }
   }
@@ -2445,6 +2634,329 @@ export function useGotiRideStore() {
     }
   }
 
+  // --- Admin Full Ride Controls (Assign Driver, Status Override, Delete Ride) ---
+
+  async function adminAssignDriverToRide(
+    rideId: string,
+    driverId: string,
+    adminToken?: string | null
+  ) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া রাইডার নির্ধারণ করা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const prevRides = ridesRef.current;
+    const ride = prevRides.find((r) => r.id === rideId);
+    if (!ride) {
+      throw new Error('রাইড তথ্য পাওয়া যায়নি।');
+    }
+    if (['completed', 'cancelled'].includes(ride.status)) {
+      throw new Error('সম্পন্ন বা বাতিল রাইডে রাইডার নির্ধারণ করা যাবে না।');
+    }
+    const driver = driversRef.current.find((d) => d.id === driverId);
+    if (!driver) {
+      throw new Error('নির্বাচিত রাইডারকে খুঁজে পাওয়া যায়নি।');
+    }
+    if (driver.status !== 'approved') {
+      throw new Error('শুধুমাত্র অনুমোদিত (Approved) রাইডারকে রাইড দেওয়া যাবে।');
+    }
+
+    const now = Math.max(Date.now(), ride.createdAt || 0);
+    const patch = {
+      driverId: driver.id,
+      driverName: sanitizeStr(driver.name, 100),
+      driverPhone: sanitizeStr(driver.phone, 32),
+      driverVehicleNumber: sanitizeStr(driver.vehicleNumber || '', 64),
+      status: 'accepted' as RideStatus,
+      updatedAt: now,
+    };
+
+    const next = prevRides.map((r) => (r.id === rideId ? { ...r, ...patch } : r));
+    commitRides(next);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await updateDoc(doc(db, 'rides', rideId), patch);
+      } catch (err) {
+        commitRides(prevRides);
+        handleFirestoreError(err, OperationType.UPDATE, `rides/${rideId}`);
+      }
+    }
+  }
+
+  async function adminUpdateRideStatus(
+    rideId: string,
+    status: RideStatus,
+    adminToken?: string | null
+  ) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া রাইড স্ট্যাটাস পরিবর্তন করা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+
+    const prevRides = ridesRef.current;
+    const prevDrivers = driversRef.current;
+    const existingRide = prevRides.find((r) => r.id === rideId);
+    if (!existingRide) {
+      throw new Error('রাইড তথ্য পাওয়া যায়নি।');
+    }
+
+    const now = Math.max(Date.now(), existingRide.createdAt || 0);
+    const currentFz = faresZonesRef.current;
+
+    if (
+      status === 'completed' &&
+      existingRide.status !== 'completed' &&
+      !existingRide.commissionDeducted
+    ) {
+      const rate = currentFz.commissionRate ?? DEFAULT_COMMISSION_RATE;
+      const mode: CommissionMode = currentFz.commissionMode === 'fixed' ? 'fixed' : 'percent';
+      const fixedAmt = currentFz.fixedCommissionAmount ?? DEFAULT_FIXED_COMMISSION;
+      const commissionAmount = calculateCommissionAmount(existingRide.fare, rate, mode, fixedAmt);
+      const minThreshold = currentFz.minWalletThreshold ?? DEFAULT_MIN_WALLET_THRESHOLD;
+
+      const ridePatch = {
+        status: 'completed' as RideStatus,
+        commissionRate: rate,
+        commissionMode: mode,
+        commissionAmount,
+        commissionDeducted: true,
+        updatedAt: now,
+      };
+      commitRides(prevRides.map((r) => (r.id === rideId ? { ...r, ...ridePatch } : r)));
+
+      const targetDriver = existingRide.driverId
+        ? prevDrivers.find((d) => d.id === existingRide.driverId)
+        : undefined;
+
+      let updatedBalance = 0;
+      let updatedCommissionPaid = 0;
+      let nextOnline = false;
+
+      if (targetDriver) {
+        const currentBal = getDriverWalletBalance(targetDriver);
+        updatedBalance = Math.round(currentBal - commissionAmount);
+        updatedCommissionPaid =
+          (Number.isFinite(targetDriver.totalCommissionPaid)
+            ? (targetDriver.totalCommissionPaid ?? 0)
+            : 0) + commissionAmount;
+        nextOnline = updatedBalance < minThreshold ? false : targetDriver.isOnline;
+
+        commitDrivers(
+          prevDrivers.map((d) =>
+            d.id === targetDriver.id
+              ? {
+                  ...d,
+                  walletBalance: updatedBalance,
+                  totalCommissionPaid: updatedCommissionPaid,
+                  isOnline: nextOnline,
+                  updatedAt: Math.max(now, d.createdAt || 0),
+                }
+              : d
+          )
+        );
+      }
+
+      if (connectionMode === 'firestore' && db) {
+        try {
+          await updateDoc(doc(db, 'rides', rideId), ridePatch);
+          if (targetDriver) {
+            await updateDoc(doc(db, 'drivers', targetDriver.id), {
+              walletBalance: updatedBalance,
+              totalCommissionPaid: updatedCommissionPaid,
+              isOnline: nextOnline,
+              updatedAt: Math.max(now, targetDriver.createdAt || 0),
+            });
+          }
+        } catch (err) {
+          commitRides(prevRides);
+          commitDrivers(prevDrivers);
+          handleFirestoreError(err, OperationType.UPDATE, `rides/${rideId}`);
+        }
+      }
+      return;
+    }
+
+    const patch =
+      status === 'searching'
+        ? {
+            driverId: '',
+            driverName: '',
+            driverPhone: '',
+            driverVehicleNumber: '',
+            status,
+            updatedAt: now,
+          }
+        : { status, updatedAt: now };
+
+    commitRides(prevRides.map((r) => (r.id === rideId ? { ...r, ...patch } : r)));
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await updateDoc(doc(db, 'rides', rideId), patch);
+      } catch (err) {
+        commitRides(prevRides);
+        handleFirestoreError(err, OperationType.UPDATE, `rides/${rideId}`);
+      }
+    }
+  }
+
+  async function adminDeleteRide(rideId: string, adminToken?: string | null) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া রাইড মুছে ফেলা যাবে না।');
+    }
+    assertFirestoreAdminWriteReady();
+    const prevRides = ridesRef.current;
+    commitRides(prevRides.filter((r) => r.id !== rideId));
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await deleteDoc(doc(db, 'rides', rideId));
+      } catch (err) {
+        commitRides(prevRides);
+        handleFirestoreError(err, OperationType.DELETE, `rides/${rideId}`);
+      }
+    }
+  }
+
+  // --- Office Boss & Staff Management ---
+
+  function assertBossWriteReady() {
+    assertFirestoreAdminWriteReady();
+    if (connectionMode === 'firestore' && db && !isVerifiedBossAdmin()) {
+      throw new Error('শুধুমাত্র গতি রাইডের অফিস বস (Boss) স্টাফ অ্যাকাউন্ট পরিচালনা করতে পারবেন।');
+    }
+  }
+
+  async function createStaffAccount(
+    input: {
+      email: string;
+      name: string;
+      designation: string;
+      phone?: string;
+      role?: StaffRole;
+    },
+    adminToken?: string | null
+  ): Promise<StaffAccount> {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া অফিস স্টাফ যোগ করা যাবে না।');
+    }
+    assertBossWriteReady();
+
+    const cleanEmail = (input.email || '').trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanEmail) || cleanEmail.length > 128) {
+      throw new Error('সঠিক Google/Gmail ইমেইল ঠিকানা লিখুন।');
+    }
+    if (cleanEmail === AUTHORIZED_ADMIN_EMAIL) {
+      throw new Error('প্রধান অফিস বসের অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে সংরক্ষিত আছে।');
+    }
+    const cleanName = sanitizeStr(input.name, 100);
+    if (cleanName.length < 2) {
+      throw new Error('স্টাফের পূর্ণ নাম (কমপক্ষে ২ অক্ষর) লিখুন।');
+    }
+    const cleanDesignation = sanitizeStr(input.designation, 80);
+    if (cleanDesignation.length < 2) {
+      throw new Error('স্টাফের পদবি লিখুন (যেমন: অফিস ম্যানেজার / ডিসপ্যাচার)।');
+    }
+    const cleanPhone = input.phone ? normalizePhoneInput(sanitizeStr(input.phone, 32)) : '';
+    const prevList = staffAccountsRef.current;
+    const existing = prevList.find((s) => s.email.toLowerCase() === cleanEmail);
+    const now = Date.now();
+    const staff: StaffAccount = {
+      id: cleanEmail,
+      email: cleanEmail,
+      name: cleanName,
+      designation: cleanDesignation,
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      role: input.role === 'boss' ? 'boss' : 'staff',
+      status: 'active',
+      createdBy: sanitizeStr(auth?.currentUser?.email || 'office-boss', 128),
+      createdAt: existing?.createdAt || now,
+      updatedAt: Math.max(now, existing?.createdAt || now),
+    };
+
+    const next = existing
+      ? prevList.map((s) => (s.id === cleanEmail ? staff : s))
+      : [staff, ...prevList];
+    commitStaffAccounts(next);
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await setDoc(doc(db, 'staff_accounts', cleanEmail), staff);
+      } catch (err) {
+        commitStaffAccounts(prevList);
+        handleFirestoreError(err, OperationType.CREATE, `staff_accounts/${cleanEmail}`);
+      }
+    }
+    return staff;
+  }
+
+  async function updateStaffAccount(
+    emailId: string,
+    patch: Partial<Pick<StaffAccount, 'name' | 'designation' | 'phone' | 'role' | 'status'>>,
+    adminToken?: string | null
+  ) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া স্টাফ তথ্য পরিবর্তন করা যাবে না।');
+    }
+    assertBossWriteReady();
+    const cleanEmail = emailId.trim().toLowerCase();
+    const prevList = staffAccountsRef.current;
+    const existing = prevList.find((s) => s.id === cleanEmail);
+    if (!existing) return;
+
+    const now = Math.max(Date.now(), existing.createdAt || 0);
+    const cleanPhone =
+      patch.phone !== undefined
+        ? normalizePhoneInput(sanitizeStr(patch.phone, 32))
+        : existing.phone;
+    const updated: StaffAccount = {
+      ...existing,
+      name: patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name,
+      designation:
+        patch.designation !== undefined
+          ? sanitizeStr(patch.designation, 80)
+          : existing.designation,
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      role: patch.role ?? existing.role,
+      status: (patch.status ?? existing.status) as StaffStatus,
+      updatedAt: now,
+    };
+
+    commitStaffAccounts(prevList.map((s) => (s.id === cleanEmail ? updated : s)));
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await setDoc(doc(db, 'staff_accounts', cleanEmail), updated);
+      } catch (err) {
+        commitStaffAccounts(prevList);
+        handleFirestoreError(err, OperationType.UPDATE, `staff_accounts/${cleanEmail}`);
+      }
+    }
+  }
+
+  async function deleteStaffAccount(emailId: string, adminToken?: string | null) {
+    if (!isValidAdminSession(adminToken)) {
+      throw new Error('অ্যাডমিন অনুমোদন ছাড়া স্টাফ অপসারণ করা যাবে না।');
+    }
+    assertBossWriteReady();
+    const cleanEmail = emailId.trim().toLowerCase();
+    if (cleanEmail === AUTHORIZED_ADMIN_EMAIL) {
+      throw new Error('প্রধান অফিস বসের অ্যাকাউন্ট মুছে ফেলা যাবে না।');
+    }
+    const prevList = staffAccountsRef.current;
+    commitStaffAccounts(prevList.filter((s) => s.id !== cleanEmail));
+
+    if (connectionMode === 'firestore' && db) {
+      try {
+        await deleteDoc(doc(db, 'staff_accounts', cleanEmail));
+      } catch (err) {
+        commitStaffAccounts(prevList);
+        handleFirestoreError(err, OperationType.DELETE, `staff_accounts/${cleanEmail}`);
+      }
+    }
+  }
+
   return {
     users,
     drivers,
@@ -2453,6 +2965,8 @@ export function useGotiRideStore() {
     walletTopUps,
     locations,
     commissionPayments,
+    staffAccounts,
+    currentOfficeProfile,
     connectionMode,
     connectionNote,
     syncSeedToFirestore,
@@ -2471,6 +2985,12 @@ export function useGotiRideStore() {
     createRide,
     acceptRide,
     updateRideStatus,
+    adminAssignDriverToRide,
+    adminUpdateRideStatus,
+    adminDeleteRide,
+    createStaffAccount,
+    updateStaffAccount,
+    deleteStaffAccount,
     submitWalletTopUp,
     submitRideRating,
     sendRideMessage,
