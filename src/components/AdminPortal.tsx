@@ -1136,6 +1136,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } catch {
       // plain string error
     }
+    if (raw.includes('auth/unauthorized-domain')) {
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+      const activeProject = firebaseConfig?.projectId || 'gen-lang-client-0742652011';
+      return `এই ডোমেইনটি (${currentHost || 'Netlify ডোমেইন'}) Firebase প্রজেক্ট "${activeProject}"-এ অনুমোদিত নয় (auth/unauthorized-domain)। নিচের লিংক থেকে Authorized domains-এ এই ডোমেইনটি যুক্ত করুন।`;
+    }
     if (raw.includes('auth/popup-blocked')) {
       return 'ব্রাউজার Google সাইন-ইন পপ-আপ ব্লক করেছে। অনুগ্রহ করে পপ-আপ অনুমতি দিন এবং "Google অফিস যাচাই করুন" বাটনে ক্লিক করুন।';
     }
@@ -2605,8 +2610,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </div>
 
             {loginError && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
-                {loginError}
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium space-y-2">
+                <div>{loginError}</div>
+                {loginError.includes('auth/unauthorized-domain') && (
+                  <div className="pt-2 border-t border-rose-200/80 space-y-2 text-[11px] text-slate-700">
+                    <div className="font-semibold text-slate-900">
+                      সঠিক প্রজেক্ট: <span className="font-mono-nums text-emerald-700">{firebaseConfig?.projectId}</span>
+                    </div>
+                    {typeof window !== 'undefined' && (
+                      <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-rose-200">
+                        <span className="font-mono-nums truncate text-slate-900">
+                          {window.location.hostname}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(window.location.hostname).catch(() => {});
+                          }}
+                          className="px-2 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                        >
+                          ডোমেইন কপি
+                        </button>
+                      </div>
+                    )}
+                    <a
+                      href={`https://console.firebase.google.com/project/${firebaseConfig?.projectId || 'gen-lang-client-0742652011'}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center w-full h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]"
+                    >
+                      Firebase Authorized Domains পেজ খুলুন ↗
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 
@@ -7935,23 +7971,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
 
               {/* Publish & GitHub Auto-Split Checklist */}
-              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs text-slate-700 space-y-2">
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs text-slate-700 space-y-2.5">
                 <div className="font-bold text-slate-900">
-                  GitHub অটো-আপডেট ও আলাদা Netlify পাবলিশ নির্দেশনা · GitHub & Netlify Checklist
+                  GitHub অটো-আপডেট ও আলাদা Netlify পাবলিশ নির্দেশনা · GitHub &amp; Netlify Checklist
                 </div>
                 <p>
-                  ১. <strong>GitHub অটো-স্প্লিট (mollaifrim92-art/goti-raid):</strong> AI Studio থেকে &quot;Save to GitHub&quot; করে <span className="font-mono-nums font-semibold">main</span> ব্রাঞ্চে আপডেট দিলে GitHub Actions স্বয়ংক্রিয়ভাবে দুটি আলাদা ব্রাঞ্চ তৈরি/আপডেট করবে:
+                  ১. <strong>GitHub অটো-স্প্লিট (mollaifrim92-art/goti-raid):</strong> AI Studio থেকে &quot;Save to GitHub&quot; করে <span className="font-mono-nums font-semibold">GOTI-RIDE</span> (অথবা <span className="font-mono-nums font-semibold">main</span>/<span className="font-mono-nums font-semibold">master</span>) ব্রাঞ্চে সেভ করলেই GitHub Actions স্বয়ংক্রিয়ভাবে দুটি আলাদা ব্রাঞ্চ তৈরি/আপডেট করবে:
                   <br />• পাবলিক যাত্রী ও রাইডার ব্রাঞ্চ: <span className="font-mono-nums font-semibold text-emerald-700">user-rider-app</span>
                   <br />• আলাদা অফিস অ্যাডমিন ব্রাঞ্চ: <span className="font-mono-nums font-semibold text-slate-900">office-admin-panel</span>
                 </p>
                 <p>
-                  ২. <strong>সরাসরি main ব্রাঞ্চ থেকে আলাদা Netlify সাইট বানাতে চাইলে:</strong>
+                  ২. <strong>সরাসরি মূল ব্রাঞ্চ থেকে আলাদা Netlify সাইট বানাতে চাইলে:</strong>
                   <br />• যাত্রী ও রাইডার Netlify সাইট Build command: <span className="font-mono-nums font-semibold">npm run build:user</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
                   <br />• অফিস অ্যাডমিন Netlify সাইট Build command: <span className="font-mono-nums font-semibold">npm run build:admin</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
                 </p>
                 <p>
-                  ৩. <strong>ZIP থেকে আলাদা পাবলিশ ও Firebase Domains:</strong> উপরের <strong>যাত্রী ও রাইডার ZIP</strong> ও <strong>অ্যাডমিন ও ডেটা ZIP</strong> Extract করে আলাদা Netlify সাইটে দিয়ে Firebase Console → Authentication → Settings → Authorized domains-এ নতুন Netlify ডোমেইন নাম যুক্ত করুন।
+                  ৩. <strong>Netlify Drop (কোন Build ছাড়া):</strong> উপরের <strong>Netlify Drop (.ZIP)</strong> ফাইল Extract করে সরাসরি <span className="font-mono-nums font-semibold">app.netlify.com/drop</span>-এ ছেড়ে দিন। এরপর <span className="font-mono-nums font-semibold text-emerald-700">gen-lang-client-0742652011</span> প্রজেক্টের Authorized domains-এ নতুন Netlify ডোমেইন নাম যুক্ত করুন।
                 </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <a
+                    href={`https://console.firebase.google.com/project/${firebaseConfig?.projectId || 'gen-lang-client-0742652011'}/authentication/settings`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5"
+                  >
+                    Firebase Authorized Domains ↗
+                  </a>
+                  <a
+                    href="https://github.com/mollaifrim92-art/goti-raid"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1.5"
+                  >
+                    GitHub: mollaifrim92-art/goti-raid ↗
+                  </a>
+                </div>
               </div>
             </section>
           </div>

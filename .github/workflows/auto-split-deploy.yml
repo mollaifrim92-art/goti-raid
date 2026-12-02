@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+      - master
+      - GOTI-RIDE
   workflow_dispatch:
 
 permissions:
