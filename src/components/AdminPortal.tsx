@@ -112,9 +112,7 @@ import {
 } from '../utils/exportUtils';
 import {
   generateAndDownloadAdminStandaloneZip,
-  generateAndDownloadAdminWebBuildZip,
   generateAndDownloadAllFilesZip,
-  generateAndDownloadUserRiderWebBuildZip,
   generateAndDownloadUserRiderZip,
 } from '../utils/zipExport';
 import {
@@ -2366,73 +2364,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     showExportToast('সম্পূর্ণ ডাটাবেস ব্যাকআপ JSON ডাউনলোড হয়েছে।');
   }
 
-  async function handleDownloadUserRiderWebBuildZip() {
-    if (!ensureAdminSession()) return;
-    if (zipProgress) return;
-    setZipProgress({ percent: 15, stage: 'যাত্রী ও রাইডার ওয়েব বিল্ড প্রস্তুত হচ্ছে...' });
-    try {
-      const { fileCount, filename } = await generateAndDownloadUserRiderWebBuildZip(
-        (percent, stage) => {
-          setZipProgress({ percent, stage });
-        }
-      );
-      showExportToast(
-        `${filename} ডাউনলোড হয়েছে (${fileCount} টি বিল্ড ফাইল · Extract করে ওয়েব সার্ভারে আপলোড করুন)।`
-      );
-    } catch (err) {
-      showExportToast(
-        err instanceof Error
-          ? `ওয়েব বিল্ড ZIP ব্যর্থ: ${err.message}`
-          : 'যাত্রী ও রাইডার ওয়েব বিল্ড ZIP ডাউনলোড করা যায়নি।'
-      );
-    } finally {
-      setTimeout(() => setZipProgress(null), 1200);
-    }
-  }
-
-  async function handleDownloadAdminWebBuildZip() {
-    if (!ensureAdminSession()) return;
-    if (zipProgress) return;
-    setZipProgress({ percent: 15, stage: 'অফিস অ্যাডমিন ওয়েব বিল্ড প্রস্তুত হচ্ছে...' });
-    try {
-      const { fileCount, filename } = await generateAndDownloadAdminWebBuildZip(
-        (percent, stage) => {
-          setZipProgress({ percent, stage });
-        }
-      );
-      showExportToast(
-        `${filename} ডাউনলোড হয়েছে (${fileCount} টি বিল্ড ফাইল · Extract করে আলাদা অ্যাডমিন হোস্টিংয়ে আপলোড করুন)।`
-      );
-    } catch {
-      try {
-        setZipProgress({ percent: 25, stage: 'ব্রাউজার থেকে অফিস অ্যাডমিন ও ডেটা ZIP তৈরি হচ্ছে...' });
-        const { fileCount, filename } = await generateAndDownloadAdminStandaloneZip({
-          users,
-          drivers,
-          rides,
-          faresZones,
-          locations,
-          walletTopUps,
-          commissionPayments,
-          staffAccounts,
-          onProgress: (percent, stage) => {
-            setZipProgress({ percent, stage });
-          },
-        });
-        showExportToast(
-          `${filename} ডাউনলোড হয়েছে (${fileCount} টি ফাইল ও সব লাইভ ডেটা ব্যাকআপ)।`
-        );
-      } catch (err) {
-        showExportToast(
-          err instanceof Error
-            ? `ওয়েব বিল্ড ZIP ব্যর্থ: ${err.message}`
-            : 'অফিস অ্যাডমিন ওয়েব বিল্ড ZIP ডাউনলোড করা যায়নি।'
-        );
-      }
-    } finally {
-      setTimeout(() => setZipProgress(null), 1200);
-    }
-  }
+  // Standalone User+Rider and Office Admin ZIP exports run directly in-browser via JSZip
 
   async function handleDownloadUserRiderZip() {
     if (!ensureAdminSession()) return;
@@ -3215,26 +3147,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <button
             type="button"
             disabled={Boolean(zipProgress)}
-            onClick={handleDownloadUserRiderWebBuildZip}
+            onClick={handleDownloadUserRiderZip}
             className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-            title="Extract করে সরাসরি ওয়েব সার্ভারে আপলোডের জন্য রেডি স্ট্যাটিক বান্ডেল"
+            title="শুধুমাত্র যাত্রী ও রাইডার অ্যাপের সম্পূর্ণ স্ট্যান্ডঅ্যালোন ZIP ডাউনলোড করুন"
           >
             <Archive className="w-3.5 h-3.5" />
             <span>
-              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'যাত্রী-রাইডার বিল্ড (.ZIP)'}
+              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'যাত্রী-রাইডার (.ZIP)'}
             </span>
           </button>
 
           <button
             type="button"
             disabled={Boolean(zipProgress)}
-            onClick={handleDownloadAdminWebBuildZip}
+            onClick={handleDownloadAdminStandaloneZip}
             className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-            title="Extract করে আলাদা অ্যাডমিন হোস্টিংয়ে আপলোডের জন্য রেডি স্ট্যাটিক বান্ডেল"
+            title="অফিস অ্যাডমিন প্যানেল ও সব লাইভ ডেটা ব্যাকআপ ZIP ডাউনলোড করুন"
           >
             <Archive className="w-3.5 h-3.5 text-emerald-400" />
             <span>
-              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'অ্যাডমিন বিল্ড (.ZIP)'}
+              {zipProgress ? `ZIP (${zipProgress.percent}%)` : 'অ্যাডমিন ও ডেটা (.ZIP)'}
             </span>
           </button>
 
@@ -7351,140 +7283,73 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* 6. EXPORT & APP PUBLISH CENTER */}
         {tab === 'publish' && (
           <div className="space-y-6">
-            {/* 1. Zero-Build Pre-Built Static Web Hosting Bundles */}
+            {/* 1. Separate Standalone Source Code + Full Live Data Backup ZIP Archives */}
             <section className="space-y-3">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                  <Rocket className="w-4 h-4 text-emerald-700" />
-                  <span>সরাসরি হোস্টিং রেডি ওয়েব বিল্ড (.ZIP — কোন Build ছাড়াই)</span>
+                  <Archive className="w-4 h-4 text-emerald-700" />
+                  <span>আলাদা অ্যাপ ও সম্পূর্ণ ডেটা ব্যাকআপ (.ZIP) · Export &amp; Backups</span>
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  কোনো টার্মিনাল বা <span className="font-mono-nums">npm run build</span> ছাড়াই নিচের ZIP Extract করে পাওয়া ফোল্ডারটি যেকোনো স্ট্যাটিক ওয়েব হোস্টিংয়ে আপলোড করলেই গতি রাইড সরাসরি লাইভ হয়ে যাবে।
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                <div className="p-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50/80 flex flex-col justify-between gap-3">
-                  <div className="space-y-1.5">
-                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-bold">
-                      ১. সরাসরি হোস্টিং রেডি (পাবলিক)
-                    </div>
-                    <div className="text-sm font-extrabold text-emerald-950">
-                      যাত্রী ও রাইডার — ওয়েব বিল্ড (.ZIP)
-                    </div>
-                    <p className="text-xs text-emerald-900/90 leading-relaxed">
-                      আগে থেকেই কম্পাইল করা রেডি <span className="font-mono-nums font-semibold">dist</span> ফাইল — অ্যাডমিনের কোনো অংশ নেই। Extract করে পুরো ফোল্ডারটি আপনার ওয়েব সার্ভারে আপলোড করুন।
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(zipProgress)}
-                    onClick={handleDownloadUserRiderWebBuildZip}
-                    className="w-full h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
-                  >
-                    <Rocket className="w-4 h-4" />
-                    <span>
-                      {zipProgress
-                        ? `ডাউনলোড হচ্ছে (${zipProgress.percent}%)...`
-                        : 'যাত্রী ও রাইডার বিল্ড ZIP ডাউনলোড'}
-                    </span>
-                  </button>
-                </div>
-
-                <div className="p-4 rounded-2xl border-2 border-slate-900 bg-slate-900 text-white flex flex-col justify-between gap-3">
-                  <div className="space-y-1.5">
-                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
-                      ২. সরাসরি হোস্টিং রেডি (অফিস প্রাইভেট)
-                    </div>
-                    <div className="text-sm font-extrabold text-white">
-                      অফিস অ্যাডমিন — ওয়েব বিল্ড (.ZIP)
-                    </div>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      আগে থেকেই কম্পাইল করা শুধু অফিস বস ও স্টাফদের প্যানেল। Extract করে আলাদা অ্যাডমিন ডোমেইনে আপলোড করুন — Firebase থেকে সব লাইভ ডেটা নিয়ন্ত্রণ করতে পারবেন।
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(zipProgress)}
-                    onClick={handleDownloadAdminWebBuildZip}
-                    className="w-full h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
-                  >
-                    <Rocket className="w-4 h-4" />
-                    <span>
-                      {zipProgress
-                        ? `ডাউনলোড হচ্ছে (${zipProgress.percent}%)...`
-                        : 'অফিস অ্যাডমিন বিল্ড ZIP ডাউনলোড'}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* 2. Separate Source Code + Live Data Backup ZIP Archives (For GitHub / Backup) */}
-            <section className="pt-4 border-t border-slate-200 space-y-3">
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                  <Archive className="w-4 h-4 text-slate-700" />
-                  <span>সোর্স কোড ও সম্পূর্ণ ডেটা ব্যাকআপ (.ZIP) · Source &amp; Full Data Backups</span>
-                </h3>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  GitHub-এ কোড রাখা, কাস্টম বিল্ড (<span className="font-mono-nums">npm run build</span>) এবং অফলাইনে সব ডেটা ব্যাকআপ রাখার জন্য নিচের সোর্স ZIP ডাউনলোড করুন (কোনো বিল্ড ছাড়া সরাসরি স্ট্যাটিক হোস্টিংয়ে দিতে উপরের রেডি বিল্ড বাটন ব্যবহার করুন)।
+                  যাত্রী/রাইডার ও অফিস অ্যাডমিন আলাদা করে পাবলিশ করতে কিংবা অফলাইনে সম্পূর্ণ ব্যাকআপ রাখতে নিচের যেকোনো ZIP ডাউনলোড করুন। ম্যানুয়ালি হোস্ট করতে চাইলে Extract করে{' '}
+                  <span className="font-mono-nums font-semibold">npm install &amp;&amp; npm run build</span> চালিয়ে তৈরি হওয়া{' '}
+                  <span className="font-mono-nums font-semibold">dist</span> ফোল্ডারটি আপলোড করুন।
                 </p>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
                 {/* 1. User + Rider Source ZIP */}
-                <div className="p-4 rounded-2xl border border-slate-200 bg-white flex flex-col justify-between gap-3">
+                <div className="p-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50/70 flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
-                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 text-[10px] font-bold">
-                      GitHub / বিল্ড সোর্স (পাবলিক)
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-bold">
+                      ১. পাবলিক অ্যাপ (যাত্রী ও রাইডার)
                     </div>
-                    <div className="text-sm font-extrabold text-slate-900">
-                      যাত্রী ও রাইডার সোর্স কোড (.ZIP)
+                    <div className="text-sm font-extrabold text-emerald-950">
+                      যাত্রী ও রাইডার স্ট্যান্ডঅ্যালোন (.ZIP)
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      যাত্রী ও রাইডার অ্যাপের সম্পূর্ণ TypeScript/React সোর্স কোড — GitHub-এ পুশ করে <span className="font-mono-nums">npm run build</span> করার জন্য।
+                    <p className="text-xs text-emerald-900/90 leading-relaxed">
+                      অ্যাডমিন কোড ছাড়া শুধুমাত্র যাত্রী ও রাইডার অ্যাপের সম্পূর্ণ প্রজেক্ট — GitHub বা যেকোনো হোস্টিংয়ে <span className="font-mono-nums font-semibold">npm run build</span> করে লাইভ করার জন্য।
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={Boolean(zipProgress)}
                     onClick={handleDownloadUserRiderZip}
-                    className="w-full h-10 px-4 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-900 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
                   >
                     <Archive className="w-4 h-4" />
                     <span>
                       {zipProgress
                         ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                        : 'যাত্রী-রাইডার সোর্স ZIP'}
+                        : 'যাত্রী-রাইডার ZIP ডাউনলোড'}
                     </span>
                   </button>
                 </div>
 
                 {/* 2. Office Admin Source + Full Data ZIP */}
-                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-3">
+                <div className="p-4 rounded-2xl border-2 border-slate-900 bg-slate-900 text-white flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
-                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-200 text-slate-800 text-[10px] font-bold">
-                      অ্যাডমিন সোর্স + সব ডেটা ব্যাকআপ
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
+                      ২. অফিস প্রাইভেট + সব ডেটা ব্যাকআপ
                     </div>
-                    <div className="text-sm font-extrabold text-slate-900">
-                      অ্যাডমিন সোর্স ও সব ডেটা (.ZIP)
+                    <div className="text-sm font-extrabold text-white">
+                      অ্যাডমিন ও সব লাইভ ডেটা (.ZIP)
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      অফিস অ্যাডমিনের সম্পূর্ণ সোর্স কোড + <span className="font-mono-nums">data-snapshots/</span> ফোল্ডারে সব ৮টি কালেকশনের CSV ও JSON ব্যাকআপ।
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      অফিস অ্যাডমিন প্যানেলের সম্পূর্ণ প্রজেক্ট + <span className="font-mono-nums">data-snapshots/</span> ফোল্ডারে সব কালেকশনের CSV ও JSON ব্যাকআপ।
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={Boolean(zipProgress)}
                     onClick={handleDownloadAdminStandaloneZip}
-                    className="w-full h-10 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
                   >
-                    <Archive className="w-4 h-4 text-emerald-400" />
+                    <Archive className="w-4 h-4" />
                     <span>
                       {zipProgress
                         ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                        : 'অ্যাডমিন সোর্স + ডেটা ZIP'}
+                        : 'অ্যাডমিন ও ডেটা ZIP ডাউনলোড'}
                     </span>
                   </button>
                 </div>
@@ -7493,13 +7358,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="p-4 rounded-2xl border border-slate-200 bg-white flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
-                      সম্পূর্ণ প্রজেক্ট আর্কাইভ
+                      ৩. সম্পূর্ণ প্রজেক্ট আর্কাইভ
                     </div>
                     <div className="text-sm font-extrabold text-slate-900">
                       সব ফাইল একত্রে (.ZIP)
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      মূল মাল্টি-পেজ প্রজেক্ট (<span className="font-mono-nums">/</span> + <span className="font-mono-nums">/office-admin</span>), GitHub Actions এবং সব লাইভ ডেটা একসাথে সংরক্ষণ করুন।
+                      মূল মাল্টি-পেজ প্রজেক্ট (<span className="font-mono-nums">/</span> + <span className="font-mono-nums">/office-admin</span>) এবং সব লাইভ ডেটা একসাথে সংরক্ষণ করুন।
                     </p>
                   </div>
                   <button
@@ -7512,7 +7377,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <span>
                       {zipProgress
                         ? `তৈরি হচ্ছে (${zipProgress.percent}%)...`
-                        : 'Download All Files (.ZIP)'}
+                        : 'সব ফাইল (.ZIP) ডাউনলোড'}
                     </span>
                   </button>
                 </div>
@@ -7989,26 +7854,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </form>
               </div>
 
-              {/* Publish & GitHub Auto-Split Checklist */}
+              {/* Publish & GitHub Auto-Update Checklist */}
               <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs text-slate-700 space-y-2.5">
                 <div className="font-bold text-slate-900">
-                  স্বাধীন হোস্টিং ও ব্রাঞ্চ ডিপ্লয়মেন্ট নির্দেশনা · Deployment Checklist
+                  GitHub অটো-আপডেট ও আলাদা সাইট ডিপ্লয়মেন্ট নির্দেশনা · Deployment Checklist
                 </div>
                 <p>
-                  ১. <strong>GitHub অটো-স্প্লিট (mollaifrim92-art/goti-raid):</strong> প্রজেক্টের{' '}
-                  <span className="font-mono-nums font-semibold">GOTI-RIDE</span> (অথবা{' '}
-                  <span className="font-mono-nums font-semibold">main</span>/
-                  <span className="font-mono-nums font-semibold">master</span>) ব্রাঞ্চে আপডেট পুশ করলেই GitHub Actions স্বয়ংক্রিয়ভাবে দুটি আলাদা ব্রাঞ্চ তৈরি/আপডেট করবে:
-                  <br />• পাবলিক যাত্রী ও রাইডার ব্রাঞ্চ: <span className="font-mono-nums font-semibold text-emerald-700">user-rider-app</span>
-                  <br />• আলাদা অফিস অ্যাডমিন ব্রাঞ্চ: <span className="font-mono-nums font-semibold text-slate-900">office-admin-panel</span>
+                  ১. <strong>একটি GitHub রিপো থেকে সরাসরি দুটি আলাদা সাইট অটো-আপডেট (<span className="font-mono-nums">mollaifrim92-art/goti-raid</span>):</strong> এখান থেকে GitHub-এ পুশ করলেই দুটি আলাদা সাইট স্বয়ংক্রিয়ভাবে আলাদা হয়ে আপডেট হবে:
+                  <br />• <strong>যাত্রী ও রাইডার সাইট</strong> — Build command: <span className="font-mono-nums font-semibold">npm run build:user</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
+                  <br />• <strong>অফিস অ্যাডমিন সাইট</strong> — Build command: <span className="font-mono-nums font-semibold">npm run build:admin</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
                 </p>
                 <p>
-                  ২. <strong>মূল ব্রাঞ্চ থেকে আলাদা সাইট বিল্ড করতে চাইলে:</strong>
-                  <br />• যাত্রী ও রাইডার Build command: <span className="font-mono-nums font-semibold">npm run build:user</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
-                  <br />• অফিস অ্যাডমিন Build command: <span className="font-mono-nums font-semibold">npm run build:admin</span> · Publish directory: <span className="font-mono-nums font-semibold">dist</span>
+                  ২. <strong>ডাউনলোড করা ZIP থেকে ম্যানুয়ালি আপলোড করতে চাইলে:</strong> ZIP ফাইল Extract করে ফোল্ডারের ভেতর <span className="font-mono-nums font-semibold">npm install &amp;&amp; npm run build</span> চালিয়ে তৈরি হওয়া <span className="font-mono-nums font-semibold">dist</span> ফোল্ডারটি যেকোনো স্ট্যাটিক হোস্টিংয়ে দিন।
                 </p>
                 <p>
-                  ৩. <strong>রেডি ওয়েব বিল্ড (কোন Build ছাড়া):</strong> উপরের <strong>ওয়েব বিল্ড (.ZIP)</strong> ফাইল Extract করে সরাসরি যেকোনো স্ট্যাটিক হোস্টিংয়ে আপলোড করুন। এরপর <span className="font-mono-nums font-semibold text-emerald-700">gen-lang-client-0742652011</span> প্রজেক্টের Authorized domains-এ আপনার নতুন ডোমেইন নাম যুক্ত করুন।
+                  ৩. <strong>Google লগইন চালু রাখতে:</strong> <span className="font-mono-nums font-semibold text-emerald-700">gen-lang-client-0742652011</span> প্রজেক্টের Firebase Authorized domains-এ আপনার নতুন ডোমেইন নাম যুক্ত করুন।
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <a

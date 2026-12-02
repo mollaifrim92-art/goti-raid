@@ -30,9 +30,6 @@ const SOURCE_FILE_LOADERS = import.meta.glob(
     '/public/_redirects',
     '/metadata.json',
     '/.env.example',
-    '/.github/workflows/auto-split-deploy.yml',
-    '/.github/scripts/split-branches.mjs',
-    '/scripts/build-drop-zips.mjs',
     '/src/**/*.ts',
     '/src/**/*.tsx',
     '/src/**/*.css',
@@ -1113,88 +1110,5 @@ export async function generateAndDownloadAllFilesZip(
   triggerZipDownload(blob, filename);
 
   return { fileCount, filename };
-}
-
-function isZipMagicBuffer(buf: ArrayBuffer): boolean {
-  const bytes = new Uint8Array(buf);
-  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
-}
-
-async function fetchValidZipBuffer(assetUrl: string): Promise<ArrayBuffer> {
-  const candidates = [assetUrl, `${assetUrl}?v=${Date.now()}`];
-  let lastStatus = 0;
-  let gotHtml = false;
-
-  for (const url of candidates) {
-    const res = await fetch(url, { cache: 'no-store' });
-    lastStatus = res.status;
-    if (!res.ok) continue;
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    const buf = await res.arrayBuffer();
-    if (!contentType.includes('text/html') && isZipMagicBuffer(buf)) {
-      return buf;
-    }
-    gotHtml = true;
-  }
-
-  if (gotHtml) {
-    throw new Error(
-      'এই ডোমেইনে সরাসরি স্ট্যাটিক ZIP ফাইল পাওয়া যায়নি (সার্ভার HTML পেজ দিয়েছে)। অনুগ্রহ করে প্রজেক্ট আপডেট/পুনরায় পাবলিশ করুন অথবা নিচের সোর্স কোড ZIP বাটন ব্যবহার করুন।'
-    );
-  }
-  throw new Error(
-    `প্যাকেজ ফাইল পাওয়া যায়নি (${lastStatus || 'network'})। নিচের সোর্স কোড ZIP ব্যবহার করে npm run build চালিয়ে dist আপলোড করুন।`
-  );
-}
-
-async function downloadPrebuiltWebBuildZip(
-  assetUrl: string,
-  targetFilename: string,
-  labelBn: string,
-  onProgress?: (percent: number, stage: string) => void
-): Promise<{ fileCount: number; filename: string }> {
-  onProgress?.(20, `${labelBn} ওয়েব বিল্ড প্যাকেজ ডাউনলোড হচ্ছে...`);
-  const buf = await fetchValidZipBuffer(assetUrl);
-  onProgress?.(60, 'স্ট্যাটিক ফাইল যাচাই করা হচ্ছে...');
-  const parsed = await JSZip.loadAsync(buf);
-  if (!parsed.file('index.html')) {
-    throw new Error('অকার্যকর ওয়েব বিল্ড বান্ডেল পাওয়া গেছে।');
-  }
-  const fileCount = Object.values(parsed.files).filter((f) => !f.dir).length;
-  onProgress?.(100, 'ডাউনলোড শুরু হয়েছে!');
-  triggerZipDownload(new Blob([buf], { type: 'application/zip' }), targetFilename);
-  return { fileCount, filename: targetFilename };
-}
-
-/**
- * 4. Pre-Built Static Web Build ZIP (User + Rider ONLY)
- *    - Extract & upload directly to any static web host (NO npm run build needed)
- */
-export async function generateAndDownloadUserRiderWebBuildZip(
-  onProgress?: (percent: number, stage: string) => void
-): Promise<{ fileCount: number; filename: string }> {
-  const dateStamp = new Date().toISOString().slice(0, 10);
-  return downloadPrebuiltWebBuildZip(
-    '/downloads/user-rider-web-build.zip',
-    `goti-ride-user-rider-web-build-${dateStamp}.zip`,
-    'যাত্রী ও রাইডার',
-    onProgress
-  );
-}
-
-/**
- * 5. Pre-Built Static Web Build ZIP (Office Admin ONLY)
- *    - Extract & upload directly to any static web host (NO npm run build needed)
- */
-export async function generateAndDownloadAdminWebBuildZip(
-  onProgress?: (percent: number, stage: string) => void
-): Promise<{ fileCount: number; filename: string }> {
-  const dateStamp = new Date().toISOString().slice(0, 10);
-  return downloadPrebuiltWebBuildZip(
-    '/downloads/admin-office-web-build.zip',
-    `goti-ride-admin-office-web-build-${dateStamp}.zip`,
-    'অফিস অ্যাডমিন',
-    onProgress
-  );
 }
 

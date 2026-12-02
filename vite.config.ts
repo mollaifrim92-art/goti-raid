@@ -141,14 +141,17 @@ export default defineConfig(() => {
           clientsClaim: true,
           skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
+          globIgnores: [
+            '**/assets/aistudio/1_248630a9.png',
+            '**/assets/aistudio/1_534475ec.png',
+            '**/assets/aistudio/1_602eca4e.png',
+            '**/assets/aistudio/1_c47bf3a2.png',
+            '**/assets/aistudio/WhatsApp*',
+          ],
           navigateFallback: '/index.html',
           navigateFallbackDenylist,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
-            {
-              urlPattern: /^\/downloads\/.*\.zip$/i,
-              handler: 'NetworkOnly',
-            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -196,10 +199,17 @@ export default defineConfig(() => {
             return;
           }
 
-          if (isUserOnly || process.env.SKIP_DIST_DOWNLOADS === 'true') {
-            const distDownloads = path.resolve(distDir, 'downloads');
-            if (fs.existsSync(distDownloads)) {
-              fs.rmSync(distDownloads, {recursive: true, force: true});
+          const unusedChatScreenshots = [
+            '1_248630a9.png',
+            '1_534475ec.png',
+            '1_602eca4e.png',
+            '1_c47bf3a2.png',
+            'WhatsApp_Image_2026-11-30_at_12.27.31_PM_e6ea9722.jpeg',
+          ];
+          for (const fname of unusedChatScreenshots) {
+            const p = path.resolve(distDir, 'assets/aistudio', fname);
+            if (fs.existsSync(p)) {
+              fs.rmSync(p, {force: true});
             }
           }
 

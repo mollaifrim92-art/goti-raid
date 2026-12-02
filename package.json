@@ -8,7 +8,6 @@
     "build": "vite build",
     "build:user": "VITE_APP_TARGET=user vite build",
     "build:admin": "VITE_APP_TARGET=admin vite build",
-    "build:drops": "node scripts/build-drop-zips.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
