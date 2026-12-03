@@ -73,11 +73,12 @@ async function buildUserRiderZipBuffer(): Promise<{ buffer: Buffer; filename: st
   }
 
   zip.file('.gitignore', DEFAULT_GITIGNORE);
+  zip.file('.node-version', '22\n');
+  zip.file('.nvmrc', '22\n');
   zip.file('vite.config.ts', buildUserRiderViteConfig());
   zip.file('netlify.toml', buildUserRiderNetlifyToml());
   zip.file('vercel.json', buildUserRiderVercelJson());
   zip.file('firebase.json', buildUserRiderFirebaseJson());
-  zip.file('public/_redirects', '/* /index.html 200\n');
   zip.file(
     'DEPLOY-GUIDE.txt',
     `গতি রাইড — যাত্রী ও রাইডার অ্যাপ (User & Rider Standalone)
@@ -148,16 +149,14 @@ async function buildAdminOfficeZipBuffer(): Promise<{ buffer: Buffer; filename: 
 
   const adminHtml = buildAdminStandaloneHtml();
   zip.file('.gitignore', DEFAULT_GITIGNORE);
+  zip.file('.node-version', '22\n');
+  zip.file('.nvmrc', '22\n');
   zip.file('index.html', adminHtml);
   zip.file('office-admin.html', adminHtml);
   zip.file('vite.config.ts', buildAdminStandaloneViteConfig());
   zip.file('netlify.toml', buildUserRiderNetlifyToml());
   zip.file('vercel.json', buildUserRiderVercelJson());
   zip.file('firebase.json', buildUserRiderFirebaseJson());
-  zip.file(
-    'public/_redirects',
-    '/office-admin /index.html 200\n/office-admin/ /index.html 200\n/* /index.html 200\n'
-  );
   zip.file(
     'DEPLOY-GUIDE.txt',
     `গতি রাইড — অফিস অ্যাডমিন প্যানেল (Boss & Staff Standalone)
@@ -229,6 +228,8 @@ async function buildCompleteArchiveZipBuffer(): Promise<{ buffer: Buffer; filena
     'eslint.config.js',
     'metadata.json',
     '.env.example',
+    '.node-version',
+    '.nvmrc',
   ]) {
     addRelativeFile(zip, path.join(ROOT_DIR, rootFile), `source/${rootFile}`);
   }

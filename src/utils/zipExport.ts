@@ -42,7 +42,6 @@ const SOURCE_FILE_LOADERS = import.meta.glob(
     '/firebase-blueprint.json',
     '/firestore.rules',
     '/eslint.config.js',
-    '/public/_redirects',
     '/metadata.json',
     '/.env.example',
     '/src/**/*.ts',
@@ -566,11 +565,12 @@ export async function generateAndDownloadUserRiderZip(
 
   // Standalone hosting & build configuration (User + Rider ONLY)
   zip.file('.gitignore', DEFAULT_GITIGNORE);
+  zip.file('.node-version', '22\n');
+  zip.file('.nvmrc', '22\n');
   zip.file('vite.config.ts', buildUserRiderViteConfig());
   zip.file('netlify.toml', buildUserRiderNetlifyToml());
   zip.file('vercel.json', buildUserRiderVercelJson());
   zip.file('firebase.json', buildUserRiderFirebaseJson());
-  zip.file('public/_redirects', '/* /index.html 200\n');
   zip.file('public/manifest.json', buildUserRiderManifestJson());
   zip.file(
     'DEPLOY-GUIDE.txt',
@@ -578,14 +578,14 @@ export async function generateAndDownloadUserRiderZip(
 ==========================================================
 ১. এই ZIP ফাইলটি Extract (আনজিপ) করুন।
 ২. এখানে শুধুমাত্র যাত্রী (Passenger) ও রাইডার (Driver) অ্যাপ রয়েছে—অ্যাডমিন প্যানেলের কোনো কোড নেই।
-৩. বিল্ড ও পাবলিশ করার নিয়ম:
-   - GitHub-এ ফোল্ডারটি পুশ করে আপনার হোস্টিংয়ে Connect করুন অথবা টার্মিনালে "npm install && npm run build" চালিয়ে "dist" ফোল্ডার আপলোড করুন।
+৩. বিল্ড ও পাবলিশ করার নিয়ম (Cloudflare Pages / Netlify / Vercel / Firebase):
    - Build command: npm run build
    - Publish directory: dist
+   - Node.js version: 22 (.node-version ও .nvmrc ফাইল যুক্ত করা আছে)
 ৪. পাবলিশ হওয়ার পর Firebase Console -> Authentication -> Settings -> Authorized domains-এ আপনার নতুন ডোমেইন নাম যুক্ত করুন।
 `
   );
-  fileCount += 8;
+  fileCount += 9;
 
   onProgress?.(55, 'ইমেজ ও PWA আইকন সংগ্রহ করা হচ্ছে...');
   fileCount += await addBinaryAssetsToZip(
@@ -669,28 +669,29 @@ export async function generateAndDownloadAdminStandaloneZip(
   // Standalone Office Admin Entry & universal static hosting configs
   const adminHtml = buildAdminStandaloneHtml();
   zip.file('.gitignore', DEFAULT_GITIGNORE);
+  zip.file('.node-version', '22\n');
+  zip.file('.nvmrc', '22\n');
   zip.file('index.html', adminHtml);
   zip.file('office-admin.html', adminHtml);
   zip.file('vite.config.ts', buildAdminStandaloneViteConfig());
   zip.file('netlify.toml', buildUserRiderNetlifyToml());
   zip.file('vercel.json', buildUserRiderVercelJson());
   zip.file('firebase.json', buildUserRiderFirebaseJson());
-  zip.file('public/_redirects', '/office-admin /index.html 200\n/office-admin/ /index.html 200\n/* /index.html 200\n');
   zip.file(
     'DEPLOY-GUIDE.txt',
     `গতি রাইড — অফিস অ্যাডমিন প্যানেল (Boss & Staff Standalone)
 ==========================================================
 ১. এই ZIP ফাইলটি Extract (আনজিপ) করুন।
 ২. এখানে শুধুমাত্র অফিস বস ও স্টাফদের অ্যাডমিন প্যানেল + সব গুরুত্বপূর্ণ লাইভ ডেটাবেস ব্যাকআপ ("data-snapshots/") রয়েছে।
-৩. নতুন আলাদা সাইটে পাবলিশ করার নিয়ম:
-   - GitHub-এ পুশ করে আপনার হোস্টিংয়ে Connect করুন অথবা "npm install && npm run build" চালিয়ে "dist" ফোল্ডার আপলোড করুন।
+৩. নতুন আলাদা সাইটে পাবলিশ করার নিয়ম (Cloudflare Pages / Netlify / Vercel / Firebase):
    - Build command: npm run build
    - Publish directory: dist
+   - Node.js version: 22 (.node-version ও .nvmrc ফাইল যুক্ত করা আছে)
 ৪. অবশ্যই Firebase Console -> Authentication -> Settings -> Authorized domains-এ এই নতুন Admin ডোমেইন নাম যুক্ত করুন, তাহলে বস ও স্টাফদের Google লগইন কাজ করবে।
 ৫. যেকোনো সময় আপনার প্রোজেক্টের সব যাত্রী, রাইডার, রাইড, ভাড়া, জোন, লোকেশন, ওয়ালেট, কমিশন ও স্টাফ ডেটা "data-snapshots/" ফোল্ডারে CSV ও JSON আকারে পাবেন।
 `
   );
-  fileCount += 9;
+  fileCount += 10;
 
   onProgress?.(50, 'অ্যাডমিন আইকন ও ম্যানিফেস্ট সংগ্রহ করা হচ্ছে...');
   fileCount += await addBinaryAssetsToZip(
@@ -755,15 +756,16 @@ export async function generateAndDownloadAllFilesZip(
     }
   );
   zip.file('source/.gitignore', DEFAULT_GITIGNORE);
+  zip.file('source/.node-version', '22\n');
+  zip.file('source/.nvmrc', '22\n');
   zip.file('source/public/manifest.json', buildUserRiderManifestJson());
   zip.file('source/public/office-admin-manifest.json', buildAdminOfficeManifestJson(false));
-  fileCount += 3;
+  fileCount += 5;
 
   onProgress?.(50, 'PWA ও আইকন অ্যাসেট সংগ্রহ করা হচ্ছে...');
   fileCount += await addBinaryAssetsToZip(
     zip,
     [
-      '/_redirects',
       '/icon.png',
       '/icon.svg',
       '/favicon.png',

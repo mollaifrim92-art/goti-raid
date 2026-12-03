@@ -48,6 +48,8 @@ function officeAdminRewritePlugin(target: AppBuildTarget): Plugin | null {
   };
 }
 
+const ROOT_DIR = import.meta.dirname || path.resolve();
+
 export default defineConfig(() => {
   const target = resolveBuildTarget();
   const isAdminOnly = target === 'admin';
@@ -55,15 +57,15 @@ export default defineConfig(() => {
 
   const rollupInput: Record<string, string> = isUserOnly
     ? {
-        main: path.resolve(__dirname, 'index.html'),
+        main: path.resolve(ROOT_DIR, 'index.html'),
       }
     : isAdminOnly
       ? {
-          officeAdmin: path.resolve(__dirname, 'office-admin.html'),
+          officeAdmin: path.resolve(ROOT_DIR, 'office-admin.html'),
         }
       : {
-          main: path.resolve(__dirname, 'index.html'),
-          officeAdmin: path.resolve(__dirname, 'office-admin.html'),
+          main: path.resolve(ROOT_DIR, 'index.html'),
+          officeAdmin: path.resolve(ROOT_DIR, 'office-admin.html'),
         };
 
   const pwaManifest = isAdminOnly
@@ -194,7 +196,7 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
+          const distDir = path.resolve(ROOT_DIR, 'dist');
           if (!fs.existsSync(distDir)) {
             return;
           }
@@ -214,7 +216,7 @@ export default defineConfig(() => {
           }
 
           if (!isAdminOnly) {
-            const srcAssets = path.resolve(__dirname, 'src/assets');
+            const srcAssets = path.resolve(ROOT_DIR, 'src/assets');
             const distAssets = path.resolve(distDir, 'src/assets');
             if (fs.existsSync(srcAssets)) {
               fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -226,7 +228,6 @@ export default defineConfig(() => {
             if (fs.existsSync(extraAdminManifest)) {
               fs.rmSync(extraAdminManifest, {force: true});
             }
-            fs.writeFileSync(path.resolve(distDir, '_redirects'), '/* /index.html 200\n');
             return;
           }
 
@@ -235,10 +236,6 @@ export default defineConfig(() => {
             if (isAdminOnly) {
               // Promote office-admin.html as root index.html for standalone Admin deploys
               fs.copyFileSync(builtAdminHtml, path.resolve(distDir, 'index.html'));
-              fs.writeFileSync(
-                path.resolve(distDir, '_redirects'),
-                '/office-admin /index.html 200\n/office-admin/ /index.html 200\n/* /index.html 200\n'
-              );
             }
             const dirAdmin = path.resolve(distDir, 'office-admin');
             fs.mkdirSync(dirAdmin, {recursive: true});
@@ -249,7 +246,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(ROOT_DIR, '.'),
       },
     },
     server: {

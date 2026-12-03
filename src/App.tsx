@@ -246,23 +246,11 @@ function GotiRideApp() {
               <strong>রাইডার (Driver)</strong> পোর্টালের মধ্যে মুহূর্তেই সুইচ করে রাইড বুকিং ও ট্রিপ পরিচালনা করুন।
             </p>
 
-            <div className="border-t border-slate-100 pt-3 space-y-2.5 text-xs">
-              <div>
-                <div className="font-bold text-slate-800">১. ডেমো যাত্রী (Passenger)</div>
-                <div className="font-mono-nums text-slate-500">
-                  Phone: 01711223344
-                </div>
-              </div>
-              <div>
-                <div className="font-bold text-slate-800">২. ডেমো রাইডার (Drivers)</div>
-                <div className="text-slate-500 space-y-0.5 font-mono-nums text-[11px]">
-                  <div>মটরবাইক: 01811223344</div>
-                  <div>ইজিবাইক: 01822334455</div>
-                  <div>ভ্যান: 01833445566</div>
-                  <div>প্রাইভেট কার: 01844556677</div>
-                  <div>এ্যাম্বুলেন্স: 01855667788</div>
-                </div>
-              </div>
+            <div className="border-t border-slate-100 pt-3 space-y-1.5 text-xs">
+              <div className="font-bold text-slate-800">উপলব্ধ সার্ভিস ও যানবাহন</div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                ভ্যান · ইজিবাইক · মটরবাইক · প্রাইভেট কার · এ্যাম্বুলেন্স — আপনার মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন বা সাইন আপ করুন।
+              </p>
             </div>
 
             <div className="border-t border-slate-100 pt-3 text-[11px] text-slate-500 leading-relaxed">

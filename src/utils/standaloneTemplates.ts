@@ -126,6 +126,9 @@ export function buildCleanStandalonePackageJson(
         private: parsed.private ?? true,
         version: parsed.version || '1.0.0',
         type: parsed.type || 'module',
+        engines: {
+          node: '>=20.19.0',
+        },
         scripts: nextScripts,
         dependencies: parsed.dependencies || {},
         devDependencies: parsed.devDependencies || {},
@@ -192,8 +195,9 @@ export default defineConfig(() => {
         apply: 'build',
         closeBundle(error?: Error): void {
           if (error) return;
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const rootDir = import.meta.dirname || path.resolve();
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -203,7 +207,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname || path.resolve(), '.'),
       },
     },
     server: {
@@ -393,7 +397,8 @@ export default defineConfig(() => {
         apply: 'build',
         closeBundle(error?: Error): void {
           if (error) return;
-          const distDir = path.resolve(__dirname, 'dist');
+          const rootDir = import.meta.dirname || path.resolve();
+          const distDir = path.resolve(rootDir, 'dist');
           const builtIndex = path.resolve(distDir, 'index.html');
           if (fs.existsSync(builtIndex)) {
             fs.copyFileSync(builtIndex, path.resolve(distDir, 'office-admin.html'));
@@ -406,7 +411,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname || path.resolve(), '.'),
       },
     },
     server: {

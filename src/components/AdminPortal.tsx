@@ -138,6 +138,9 @@ import {
 import { AdminAddRiderModal } from './AdminAddRiderModal';
 import { VehicleIcon } from './VehicleIcon';
 
+const PRIMARY_SERVER_DOWNLOAD_BASE =
+  'https://ais-dev-mdae3jmrfds6g5onk7tdau-677073967654.asia-east1.run.app';
+
 interface AdminPortalProps {
   users: User[];
   drivers: Driver[];
@@ -526,6 +529,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       active = false;
     };
   }, []);
+
+  const downloadOriginBase = serverDownloadAvailable ? '' : PRIMARY_SERVER_DOWNLOAD_BASE;
+  const directUserRiderZipUrl = `${downloadOriginBase}/api/download/user-rider.zip`;
+  const directAdminOfficeZipUrl = `${downloadOriginBase}/api/download/admin-office.zip`;
+  const directCompleteArchiveZipUrl = `${downloadOriginBase}/api/download/complete-archive.zip`;
 
   useEffect(() => {
     return () => {
@@ -2412,20 +2420,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       showExportToast(
         `${filename} প্রস্তুত হয়েছে (${fileCount} টি ফাইল)। অটো ডাউনলোড না হলে নিচের লিংকে ক্লিক করুন।`
       );
-    } catch (err) {
-      if (serverDownloadAvailable) {
-        const directUrl = '/api/download/user-rider.zip';
-        setLastZipDownload({
-          filename: `goti-ride-user-rider-source-${dateStamp()}.zip`,
-          url: directUrl,
-          fileCount: 0,
-        });
-        showExportToast('সরাসরি সার্ভার ডাউনলোড লিংক প্রস্তুত হয়েছে—নিচের বাটনে ক্লিক করুন।');
-      } else {
-        showExportToast(
-          err instanceof Error ? `ZIP তৈরি ব্যর্থ: ${err.message}` : 'যাত্রী ও রাইডার ZIP তৈরি করা যায়নি।'
-        );
-      }
+    } catch {
+      setLastZipDownload({
+        filename: `goti-ride-user-rider-source-${dateStamp()}.zip`,
+        url: directUserRiderZipUrl,
+        fileCount: 0,
+      });
+      showExportToast('সরাসরি সার্ভার ডাউনলোড লিংক প্রস্তুত হয়েছে—নিচের বাটনে ক্লিক করুন।');
     } finally {
       setTimeout(() => setZipProgress(null), 1200);
     }
@@ -2453,10 +2454,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       showExportToast(
         `${filename} প্রস্তুত হয়েছে (${fileCount} টি ফাইল ও সব লাইভ ডেটা ব্যাকআপ)।`
       );
-    } catch (err) {
-      showExportToast(
-        err instanceof Error ? `ZIP তৈরি ব্যর্থ: ${err.message}` : 'অফিস অ্যাডমিন ZIP তৈরি করা যায়নি।'
-      );
+    } catch {
+      setLastZipDownload({
+        filename: `goti-ride-admin-office-source-${dateStamp()}.zip`,
+        url: directAdminOfficeZipUrl,
+        fileCount: 0,
+      });
+      showExportToast('সরাসরি সার্ভার ডাউনলোড লিংক প্রস্তুত হয়েছে—নিচের বাটনে ক্লিক করুন।');
     } finally {
       setTimeout(() => setZipProgress(null), 1200);
     }
@@ -2482,10 +2486,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       });
       setLastZipDownload({ filename, url: downloadUrl, fileCount });
       showExportToast(`${filename} সফলভাবে তৈরি হয়েছে (${fileCount} টি ফাইল)।`);
-    } catch (err) {
-      showExportToast(
-        err instanceof Error ? `ZIP তৈরি ব্যর্থ: ${err.message}` : 'ZIP ফাইল তৈরি করা যায়নি।'
-      );
+    } catch {
+      setLastZipDownload({
+        filename: `goti-ride-complete-archive-${dateStamp()}.zip`,
+        url: directCompleteArchiveZipUrl,
+        fileCount: 0,
+      });
+      showExportToast('সরাসরি সার্ভার ডাউনলোড লিংক প্রস্তুত হয়েছে—নিচের বাটনে ক্লিক করুন।');
     } finally {
       setTimeout(() => setZipProgress(null), 1200);
     }
@@ -3468,6 +3475,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <div className="flex items-center gap-2">
             <a
               href={lastZipDownload.url}
+              target={lastZipDownload.url.startsWith('http') ? '_blank' : undefined}
+              rel={lastZipDownload.url.startsWith('http') ? 'noopener noreferrer' : undefined}
               download={lastZipDownload.filename}
               className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
             >
@@ -7401,16 +7410,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           : 'যাত্রী-রাইডার ZIP ডাউনলোড'}
                       </span>
                     </button>
-                    {serverDownloadAvailable && (
-                      <a
-                        href="/api/download/user-rider.zip"
-                        download
-                        className="w-full h-9 px-3 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>সরাসরি লিংক: user-rider.zip</span>
-                      </a>
-                    )}
+                    <a
+                      href={directUserRiderZipUrl}
+                      target={directUserRiderZipUrl.startsWith('http') ? '_blank' : undefined}
+                      rel={directUserRiderZipUrl.startsWith('http') ? 'noopener noreferrer' : undefined}
+                      download="user-rider.zip"
+                      className="w-full h-9 px-3 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>সরাসরি লিংক: user-rider.zip</span>
+                    </a>
                   </div>
                 </div>
 
@@ -7441,16 +7450,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           : 'অ্যাডমিন ও ডেটা ZIP ডাউনলোড'}
                       </span>
                     </button>
-                    {serverDownloadAvailable && (
-                      <a
-                        href="/api/download/admin-office.zip"
-                        download
-                        className="w-full h-9 px-3 rounded-xl border border-emerald-500/40 bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>সরাসরি লিংক: admin-office.zip</span>
-                      </a>
-                    )}
+                    <a
+                      href={directAdminOfficeZipUrl}
+                      target={directAdminOfficeZipUrl.startsWith('http') ? '_blank' : undefined}
+                      rel={directAdminOfficeZipUrl.startsWith('http') ? 'noopener noreferrer' : undefined}
+                      download="admin-office.zip"
+                      className="w-full h-9 px-3 rounded-xl border border-emerald-500/40 bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>সরাসরি লিংক: admin-office.zip</span>
+                    </a>
                   </div>
                 </div>
 
@@ -7481,17 +7490,66 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           : 'সব ফাইল (.ZIP) ডাউনলোড'}
                       </span>
                     </button>
-                    {serverDownloadAvailable && (
-                      <a
-                        href="/api/download/complete-archive.zip"
-                        download
-                        className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
-                      >
-                        <Download className="w-3.5 h-3.5 text-emerald-700" />
-                        <span>সরাসরি লিংক: complete-archive.zip</span>
-                      </a>
-                    )}
+                    <a
+                      href={directCompleteArchiveZipUrl}
+                      target={directCompleteArchiveZipUrl.startsWith('http') ? '_blank' : undefined}
+                      rel={directCompleteArchiveZipUrl.startsWith('http') ? 'noopener noreferrer' : undefined}
+                      download="complete-archive.zip"
+                      className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>সরাসরি লিংক: complete-archive.zip</span>
+                    </a>
                   </div>
+                </div>
+              </div>
+
+              {/* Always-available Direct Server Download Links Panel (Works inside standalone #2 Office Admin Panel too) */}
+              <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/50 space-y-2.5">
+                <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                  <Download className="w-4 h-4 text-emerald-700" />
+                  <span>সব ৩টি প্রজেক্ট ZIP এক প্যানেল থেকে সরাসরি ডাউনলোড লিংক</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        label: '১. যাত্রী ও রাইডার অ্যাপ (.ZIP)',
+                        url: `${PRIMARY_SERVER_DOWNLOAD_BASE}/api/download/user-rider.zip`,
+                        href: directUserRiderZipUrl,
+                        filename: 'user-rider.zip',
+                      },
+                      {
+                        label: '২. অফিস অ্যাডমিন প্যানেল (.ZIP)',
+                        url: `${PRIMARY_SERVER_DOWNLOAD_BASE}/api/download/admin-office.zip`,
+                        href: directAdminOfficeZipUrl,
+                        filename: 'admin-office.zip',
+                      },
+                      {
+                        label: '৩. সম্পূর্ণ প্রজেক্ট আর্কাইভ (.ZIP)',
+                        url: `${PRIMARY_SERVER_DOWNLOAD_BASE}/api/download/complete-archive.zip`,
+                        href: directCompleteArchiveZipUrl,
+                        filename: 'complete-archive.zip',
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <a
+                      key={item.filename}
+                      href={item.href}
+                      target={item.href.startsWith('http') ? '_blank' : undefined}
+                      rel={item.href.startsWith('http') ? 'noopener noreferrer' : undefined}
+                      download={item.filename}
+                      className="p-3 rounded-xl border border-emerald-200 bg-white hover:border-emerald-400 hover:bg-emerald-50/70 transition-colors flex flex-col justify-between gap-1.5"
+                    >
+                      <div className="text-xs font-bold text-slate-900 flex items-center justify-between gap-2">
+                        <span>{item.label}</span>
+                        <Download className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      </div>
+                      <div className="text-[10px] font-mono-nums text-emerald-700 break-all">
+                        {item.url}
+                      </div>
+                    </a>
+                  ))}
                 </div>
               </div>
             </section>
@@ -7821,15 +7879,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         if (!ensureAdminSession()) return;
                         downloadTextFile(
                           '_redirects',
-                          '/office-admin /office-admin.html 200\n/office-admin/ /office-admin.html 200\n/* /index.html 200\n',
+                          '/office-admin /office-admin.html 200\n/office-admin/ /office-admin.html 200\n',
                           'text/plain;charset=utf-8'
                         );
-                        showExportToast('SPA রিডাইরেক্ট ফাইল (_redirects) ডাউনলোড হয়েছে।');
+                        showExportToast('অ্যাডমিন রাউট রিডাইরেক্ট ফাইল (_redirects) ডাউনলোড হয়েছে।');
                       }}
                       className="h-10 px-3 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      SPA রিডাইরেক্ট (_redirects)
+                      অ্যাডমিন রাউট (_redirects)
                     </button>
                   </div>
                 </div>

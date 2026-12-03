@@ -511,8 +511,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         : drivers.find((d) => d.id === recoveryTargetId)
       : null;
 
-  const approvedDrivers = drivers.filter((d) => d.status === 'approved');
-
   return (
     <div className="relative h-full overflow-hidden bg-amber-50">
       {/* Full-bleed responsive background illustration (no tiling) */}
@@ -666,7 +664,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   required
                   value={phoneInput}
                   onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder={role === 'passenger' ? '01711223344' : '01811223344'}
+                  placeholder={role === 'passenger' ? '017XXXXXXXX' : '018XXXXXXXX'}
                   className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 text-sm text-slate-900 font-mono-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
                 />
               </div>
@@ -767,7 +765,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       required
                       value={phoneInput}
                       onChange={(e) => setPhoneInput(e.target.value)}
-                      placeholder={role === 'passenger' ? '01711223344' : '01811223344'}
+                      placeholder={role === 'passenger' ? '017XXXXXXXX' : '018XXXXXXXX'}
                       className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 font-mono-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
@@ -1369,39 +1367,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </form>
         )}
 
-        {/* Quick Demo Rider Access in Login Mode */}
-        {mode === 'login' && role === 'driver' && approvedDrivers.length > 0 && (
-          <div className="pt-3 border-t border-slate-100 space-y-2">
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-500">
-                দ্রুত ডেমো রাইডার লগইন · Quick Demo Riders
-              </div>
-              <div className="grid grid-cols-1 gap-1.5">
-                {approvedDrivers.slice(0, 5).map((drv) => (
-                  <button
-                    key={drv.id}
-                    type="button"
-                    onClick={() => onAuthenticated('driver', drv.id)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/50 flex items-center justify-between text-left transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <VehicleIcon
-                        type={drv.vehicleType}
-                        className="w-6 h-4 text-emerald-700 shrink-0"
-                      />
-                      <span className="text-xs font-semibold text-slate-800 truncate">
-                        {drv.name} · {drv.vehicleType}
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-mono-nums text-emerald-700 font-semibold shrink-0">
-                      {drv.phone}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
 
         <p className="text-center text-[11px] text-slate-600 font-medium pt-4">
