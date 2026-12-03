@@ -8,10 +8,15 @@ export function downloadTextFile(
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    if (a.parentNode) a.parentNode.removeChild(a);
+  }, 1500);
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 60_000);
 }
 
 export function downloadJsonFile(filename: string, data: unknown) {
@@ -60,8 +65,13 @@ export async function downloadPublicAsset(urlPath: string, downloadName: string)
   const a = document.createElement('a');
   a.href = url;
   a.download = downloadName;
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    if (a.parentNode) a.parentNode.removeChild(a);
+  }, 1500);
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 60_000);
 }

@@ -609,6 +609,9 @@
           "type": "string",
           "enum": ["active", "disabled"]
         },
+        "allowDownloads": {
+          "type": "boolean"
+        },
         "createdBy": {
           "type": "string",
           "maxLength": 128

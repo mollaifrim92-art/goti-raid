@@ -138,6 +138,7 @@ export function getVerifiedStaffAccount(): StaffAccount | null {
       designation: 'প্রতিষ্ঠাতা ও প্রধান অ্যাডমিন (Boss)',
       role: 'boss',
       status: 'active',
+      allowDownloads: true,
       createdAt: 1,
       updatedAt: 1,
     };
@@ -167,6 +168,7 @@ export async function verifyOfficeGoogleAccount(rawEmail: string): Promise<{
       designation: 'প্রতিষ্ঠাতা ও প্রধান অ্যাডমিন (Boss)',
       role: 'boss',
       status: 'active',
+      allowDownloads: true,
       createdAt: 1,
       updatedAt: 1,
     };
@@ -2835,6 +2837,7 @@ export function useGotiRideStore(options?: { enableStaffSync?: boolean }) {
       designation: string;
       phone?: string;
       role?: StaffRole;
+      allowDownloads?: boolean;
     },
     adminToken?: string | null
   ): Promise<StaffAccount> {
@@ -2862,14 +2865,16 @@ export function useGotiRideStore(options?: { enableStaffSync?: boolean }) {
     const prevList = staffAccountsRef.current;
     const existing = prevList.find((s) => s.email.toLowerCase() === cleanEmail);
     const now = Date.now();
+    const assignedRole: StaffRole = input.role === 'boss' ? 'boss' : 'staff';
     const staff: StaffAccount = {
       id: cleanEmail,
       email: cleanEmail,
       name: cleanName,
       designation: cleanDesignation,
       ...(cleanPhone ? { phone: cleanPhone } : {}),
-      role: input.role === 'boss' ? 'boss' : 'staff',
+      role: assignedRole,
       status: 'active',
+      allowDownloads: assignedRole === 'boss' ? true : Boolean(input.allowDownloads),
       createdBy: sanitizeStr(auth?.currentUser?.email || 'office-boss', 128),
       createdAt: existing?.createdAt || now,
       updatedAt: Math.max(now, existing?.createdAt || now),
@@ -2893,7 +2898,9 @@ export function useGotiRideStore(options?: { enableStaffSync?: boolean }) {
 
   async function updateStaffAccount(
     emailId: string,
-    patch: Partial<Pick<StaffAccount, 'name' | 'designation' | 'phone' | 'role' | 'status'>>,
+    patch: Partial<
+      Pick<StaffAccount, 'name' | 'designation' | 'phone' | 'role' | 'status' | 'allowDownloads'>
+    >,
     adminToken?: string | null
   ) {
     if (!isValidAdminSession(adminToken)) {
@@ -2910,6 +2917,13 @@ export function useGotiRideStore(options?: { enableStaffSync?: boolean }) {
       patch.phone !== undefined
         ? normalizePhoneInput(sanitizeStr(patch.phone, 32))
         : existing.phone;
+    const nextRole = patch.role ?? existing.role;
+    const nextAllowDownloads =
+      nextRole === 'boss'
+        ? true
+        : patch.allowDownloads !== undefined
+          ? Boolean(patch.allowDownloads)
+          : Boolean(existing.allowDownloads);
     const updated: StaffAccount = {
       ...existing,
       name: patch.name !== undefined ? sanitizeStr(patch.name, 100) : existing.name,
@@ -2918,8 +2932,9 @@ export function useGotiRideStore(options?: { enableStaffSync?: boolean }) {
           ? sanitizeStr(patch.designation, 80)
           : existing.designation,
       ...(cleanPhone ? { phone: cleanPhone } : {}),
-      role: patch.role ?? existing.role,
+      role: nextRole,
       status: (patch.status ?? existing.status) as StaffStatus,
+      allowDownloads: nextAllowDownloads,
       updatedAt: now,
     };
 

@@ -1,13 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useMapsLibrary } from '@vis.gl/react-google-maps';
 import { Check, Loader2, LocateFixed, MapPin, PlusCircle, Search, X } from 'lucide-react';
 import { CustomLocation, Zone } from '../types';
 import {
   detectBrowserGps,
-  OsmPlaceSuggestion,
   reverseGeocodeNominatim,
   searchOsmLocations,
 } from '../utils/geocodingUtils';
-import { getPointLatLng } from '../utils/narailGeo';
+import {
+  GMP_ATTRIBUTION_IDS,
+  HAS_GOOGLE_MAPS_API_KEY,
+  isGoogleMapsQuotaError,
+  triggerGoogleMapsQuotaExceeded,
+} from '../utils/googleMapsConfig';
+import { getPointLatLng, getZoneCenter } from '../utils/narailGeo';
 import { scoreBilingualLocationMatch } from '../utils/locationSearch';
 import { sanitizeText } from '../utils/securityUtils';
 
@@ -21,7 +27,8 @@ export interface LocationSuggestion {
   zone?: Zone;
   lat?: number;
   lng?: number;
-  source: 'admin' | 'union' | 'osm';
+  source: 'admin' | 'union' | 'google' | 'osm';
+  placePrediction?: google.maps.places.PlacePrediction;
   isCurrentZone: boolean;
 }
 
@@ -58,17 +65,22 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
   enableGpsButton = false,
   onSelect,
 }) => {
+  const placesLib = useMapsLibrary('places');
+
   const [isOpen, setIsOpen] = useState(false);
   const [hasTyped, setHasTyped] = useState(false);
   const [query, setQuery] = useState(value);
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsError, setGpsError] = useState('');
-  const [osmResults, setOsmResults] = useState<OsmPlaceSuggestion[]>([]);
-  const [osmSearching, setOsmSearching] = useState(false);
+  const [remoteResults, setRemoteResults] = useState<LocationSuggestion[]>([]);
+  const [remoteSearching, setRemoteSearching] = useState(false);
+  const [selectingPlace, setSelectingPlace] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
+  const requestSeqRef = useRef(0);
 
   // Sync external value changes (e.g. map click or swap button) when not actively editing
   useEffect(() => {
@@ -94,35 +106,102 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     };
   }, [value]);
 
-  // Debounced OpenStreetMap Nominatim search when user types >= 2 characters
+  const biasCenter = useMemo(() => {
+    const [lat, lng] = getZoneCenter(currentZone);
+    return { lat, lng };
+  }, [currentZone]);
+
+  // Debounced Places API (New) AutocompleteSuggestion with session tokens (falls back to Nominatim if Places lib unavailable)
   useEffect(() => {
     const trimmed = query.trim();
     if (!isOpen || !hasTyped || trimmed.length < 2) {
-      setOsmResults([]);
-      setOsmSearching(false);
+      setRemoteResults([]);
+      setRemoteSearching(false);
       return;
     }
 
+    const requestId = ++requestSeqRef.current;
     const controller = new AbortController();
-    setOsmSearching(true);
+    setRemoteSearching(true);
+
     const timer = setTimeout(async () => {
       try {
-        const res = await searchOsmLocations(trimmed, controller.signal);
-        if (!controller.signal.aborted) {
-          setOsmResults(res);
+        if (HAS_GOOGLE_MAPS_API_KEY && placesLib) {
+          const { AutocompleteSessionToken, AutocompleteSuggestion } = placesLib;
+          if (!sessionTokenRef.current) {
+            sessionTokenRef.current = new AutocompleteSessionToken();
+          }
+
+          const { suggestions: googleSuggestions } =
+            await AutocompleteSuggestion.fetchAutocompleteSuggestions({
+              input: trimmed,
+              sessionToken: sessionTokenRef.current,
+              includedRegionCodes: ['bd'],
+              language: 'bn',
+              region: 'BD',
+              origin: biasCenter,
+              locationBias: { center: biasCenter, radius: 45000 },
+              internalUsageAttributionIds: GMP_ATTRIBUTION_IDS,
+            });
+
+          if (controller.signal.aborted || requestId !== requestSeqRef.current) return;
+
+          const mapped: LocationSuggestion[] = [];
+          for (const item of googleSuggestions || []) {
+            const pred = item.placePrediction;
+            if (!pred) continue;
+            const mainText = sanitizeText(pred.mainText?.text || pred.text.text || '', 110);
+            if (!mainText) continue;
+            const secondary = sanitizeText(pred.secondaryText?.text || 'Google Maps', 120);
+            mapped.push({
+              key: `gplace:${pred.placeId}`,
+              nameBn: mainText,
+              nameEn: mainText,
+              subtitle: secondary,
+              source: 'google',
+              placePrediction: pred,
+              isCurrentZone: false,
+            });
+          }
+          setRemoteResults(mapped);
+          return;
+        }
+
+        // Fallback when Google Maps Places API key is not configured
+        const osmRows = await searchOsmLocations(trimmed, controller.signal);
+        if (!controller.signal.aborted && requestId === requestSeqRef.current) {
+          setRemoteResults(
+            osmRows.map((r) => ({
+              key: r.id,
+              nameBn: r.nameBn,
+              nameEn: r.nameEn,
+              subtitle: r.subtitle,
+              lat: r.lat,
+              lng: r.lng,
+              source: 'osm',
+              isCurrentZone: false,
+            }))
+          );
+        }
+      } catch (err) {
+        if (isGoogleMapsQuotaError(err)) {
+          triggerGoogleMapsQuotaExceeded();
+        }
+        if (!controller.signal.aborted && requestId === requestSeqRef.current) {
+          setRemoteResults([]);
         }
       } finally {
-        if (!controller.signal.aborted) {
-          setOsmSearching(false);
+        if (!controller.signal.aborted && requestId === requestSeqRef.current) {
+          setRemoteSearching(false);
         }
       }
-    }, 550);
+    }, 420);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, isOpen, hasTyped]);
+  }, [query, isOpen, hasTyped, placesLib, biasCenter]);
 
   // Combine Admin custom locations + active union landmarks
   const localOptions = useMemo<LocationSuggestion[]>(() => {
@@ -200,7 +279,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     return list;
   }, [customLocations, zones, currentZone]);
 
-  // Instant ranked bilingual (Bengali + English phonetic) suggestions merging Local/Admin + OpenStreetMap
+  // Instant ranked bilingual suggestions merging Local/Admin + Google Places API (New)
   const suggestions = useMemo<LocationSuggestion[]>(() => {
     const trimmed = query.trim();
     const q = trimmed.toLowerCase();
@@ -231,26 +310,17 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
       rankedLocal = scored.slice(0, 20).map((s) => s.item);
     }
 
-    if (!hasTyped || osmResults.length === 0) {
+    if (!hasTyped || remoteResults.length === 0) {
       return rankedLocal;
     }
 
     const existingNames = new Set(rankedLocal.map((x) => x.nameBn.trim().toLowerCase()));
-    const osmMapped: LocationSuggestion[] = osmResults
-      .filter((r) => !existingNames.has(r.nameBn.trim().toLowerCase()))
-      .map((r) => ({
-        key: r.id,
-        nameBn: r.nameBn,
-        nameEn: r.nameEn,
-        subtitle: r.subtitle,
-        lat: r.lat,
-        lng: r.lng,
-        source: 'osm',
-        isCurrentZone: false,
-      }));
+    const filteredRemote = remoteResults.filter(
+      (r) => !existingNames.has(r.nameBn.trim().toLowerCase())
+    );
 
-    return [...rankedLocal, ...osmMapped].slice(0, 24);
-  }, [localOptions, osmResults, query, hasTyped]);
+    return [...rankedLocal, ...filteredRemote].slice(0, 24);
+  }, [localOptions, remoteResults, query, hasTyped]);
 
   const trimmedQuery = query.trim();
   const hasExactMatch = useMemo(
@@ -296,13 +366,86 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     inputRef.current?.blur();
   }
 
+  async function handleSuggestionSelect(opt: LocationSuggestion) {
+    if (opt.source === 'google' && opt.placePrediction && !selectingPlace) {
+      setSelectingPlace(true);
+      try {
+        const place = opt.placePrediction.toPlace();
+        await place.fetchFields({
+          fields: ['displayName', 'formattedAddress', 'location'],
+        });
+        // Conclude session and reset token so the next search gets a fresh session token
+        sessionTokenRef.current = null;
+        const lat = place.location?.lat();
+        const lng = place.location?.lng();
+        const label = sanitizeText(
+          place.displayName || opt.nameBn || place.formattedAddress || '',
+          120
+        );
+        commitSelection({
+          nameBn: label || opt.nameBn,
+          nameEn: sanitizeText(place.formattedAddress || label || opt.nameEn, 120),
+          lat: typeof lat === 'number' && Number.isFinite(lat) ? lat : opt.lat,
+          lng: typeof lng === 'number' && Number.isFinite(lng) ? lng : opt.lng,
+        });
+      } catch (err) {
+        sessionTokenRef.current = null;
+        if (isGoogleMapsQuotaError(err)) {
+          triggerGoogleMapsQuotaExceeded();
+        }
+        commitSelection(opt);
+      } finally {
+        setSelectingPlace(false);
+      }
+      return;
+    }
+
+    commitSelection(opt);
+  }
+
   async function handleUseCurrentGps() {
     if (gpsLoading) return;
     setGpsError('');
     setGpsLoading(true);
     try {
       const coords = await detectBrowserGps();
-      const addressLabel = await reverseGeocodeNominatim(coords.lat, coords.lng);
+      let addressLabel = '';
+
+      if (HAS_GOOGLE_MAPS_API_KEY && placesLib?.Place) {
+        try {
+          const { places } = await placesLib.Place.searchNearby({
+            fields: ['displayName', 'formattedAddress', 'location'],
+            locationRestriction: {
+              center: { lat: coords.lat, lng: coords.lng },
+              radius: 500,
+            },
+            maxResultCount: 1,
+            language: 'bn',
+            region: 'BD',
+            internalUsageAttributionIds: GMP_ATTRIBUTION_IDS,
+          });
+          const nearest = places?.[0];
+          if (nearest) {
+            addressLabel = sanitizeText(
+              nearest.displayName || nearest.formattedAddress || '',
+              115
+            );
+          }
+        } catch (err) {
+          if (isGoogleMapsQuotaError(err)) {
+            triggerGoogleMapsQuotaExceeded();
+          }
+        }
+      }
+
+      if (!addressLabel && !HAS_GOOGLE_MAPS_API_KEY) {
+        addressLabel = await reverseGeocodeNominatim(coords.lat, coords.lng);
+      }
+
+      if (!addressLabel) {
+        addressLabel = `বর্তমান GPS অবস্থান (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`;
+      }
+
       commitSelection({
         nameBn: addressLabel,
         nameEn: addressLabel,
@@ -338,7 +481,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (highlightIdx < suggestions.length) {
-        commitSelection(suggestions[highlightIdx]);
+        void handleSuggestionSelect(suggestions[highlightIdx]);
       } else if (trimmedQuery) {
         commitSelection({ nameBn: trimmedQuery, nameEn: trimmedQuery, zone: currentZone });
       }
@@ -436,7 +579,9 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
               <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[10px] font-bold text-slate-500">
                 <span>{roleLabel} · বাংলা বা ইংরেজিতে লিখুন</span>
                 <span className="font-mono-nums flex items-center gap-1">
-                  {osmSearching && <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />}
+                  {(remoteSearching || selectingPlace) && (
+                    <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                  )}
                   {suggestions.length} টি ফলাফল
                 </span>
               </div>
@@ -444,8 +589,8 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
               <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
                 {suggestions.length === 0 ? (
                   <div className="px-3 py-3 text-xs text-slate-500 text-center">
-                    {osmSearching
-                      ? 'OpenStreetMap ও স্থানীয় লোকেশন খোঁজা হচ্ছে...'
+                    {remoteSearching
+                      ? 'Google Maps ও স্থানীয় লোকেশন খোঁজা হচ্ছে...'
                       : 'কোনো নির্দিষ্ট বাজার বা স্থান পাওয়া যায়নি। নিচে ক্লিক করে কাস্টম নাম ব্যবহার করুন।'}
                   </div>
                 ) : (
@@ -461,7 +606,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
                         aria-selected={isSelected}
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          commitSelection(opt);
+                          void handleSuggestionSelect(opt);
                         }}
                         className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                           isHighlighted
@@ -476,7 +621,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
                             className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
                               opt.source === 'admin'
                                 ? 'text-emerald-700'
-                                : opt.source === 'osm'
+                                : opt.source === 'google' || opt.source === 'osm'
                                   ? 'text-blue-600'
                                   : opt.isCurrentZone
                                     ? 'text-emerald-600'
@@ -499,9 +644,14 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
                               অ্যাডমিন স্ট্যান্ড
                             </span>
                           )}
+                          {opt.source === 'google' && (
+                            <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[9px] font-bold">
+                              Google Maps
+                            </span>
+                          )}
                           {opt.source === 'osm' && (
                             <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[9px] font-bold">
-                              OpenStreetMap
+                              Map Search
                             </span>
                           )}
                           {opt.source === 'union' && opt.isCurrentZone && (

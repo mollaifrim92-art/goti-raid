@@ -70,7 +70,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'email', 'name', 'designation', 'role', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'email', 'name', 'designation', 'phone',
-          'role', 'status', 'createdBy', 'createdAt', 'updatedAt'
+          'role', 'status', 'allowDownloads', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.id == staffEmail
         && data.email == staffEmail
@@ -80,6 +80,7 @@ service cloud.firestore {
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
         && data.role in ['boss', 'staff']
         && data.status in ['active', 'disabled']
+        && (!('allowDownloads' in data) || data.allowDownloads is bool)
         && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
         && data.createdAt is number && data.createdAt > 0
         && data.updatedAt is number && data.updatedAt >= data.createdAt;

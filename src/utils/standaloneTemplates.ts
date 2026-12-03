@@ -23,6 +23,7 @@ export const USER_ONLY_SOURCE_FILES = new Set([
   'src/components/ShareTripButton.tsx',
   'src/components/SplashScreen.tsx',
   'src/hooks/usePWAInstall.ts',
+  'src/utils/googleMapsConfig.ts',
 ]);
 
 export const UNUSED_CHAT_SCREENSHOTS = new Set([
@@ -30,6 +31,8 @@ export const UNUSED_CHAT_SCREENSHOTS = new Set([
   '1_534475ec.png',
   '1_602eca4e.png',
   '1_c47bf3a2.png',
+  '2_9a456c4a.png',
+  '3_f60ea602.png',
   'WhatsApp_Image_2026-11-30_at_12.27.31_PM_e6ea9722.jpeg',
 ]);
 
@@ -225,6 +228,10 @@ export function buildUserRiderNetlifyToml(): string {
   command = "npm run build"
   publish = "dist"
 
+[build.environment]
+  NODE_VERSION = "22"
+  NPM_FLAGS = "--include=dev"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
@@ -257,6 +264,13 @@ export function buildUserRiderNetlifyToml(): string {
   for = "/manifest.json"
   [headers.values]
     Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/downloads/*.zip"
+  [headers.values]
+    Content-Type = "application/zip"
+    Content-Disposition = "attachment"
+    Cache-Control = "public, max-age=300"
 `;
 }
 

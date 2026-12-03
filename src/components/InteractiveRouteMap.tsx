@@ -1,8 +1,25 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import { Crosshair, Maximize2, Navigation } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AdvancedMarker,
+  AdvancedMarkerAnchorPoint,
+  APILoadingStatus,
+  InfoWindow,
+  Map as GoogleMap,
+  Polyline as FallbackPolyline,
+  useAdvancedMarkerRef,
+  useApiLoadingStatus,
+  useMap,
+  useMapsLibrary,
+} from '@vis.gl/react-google-maps';
+import { Crosshair, Layers, Maximize2, Navigation } from 'lucide-react';
 import { CustomLocation, Driver, RideStatus, VehicleType, Zone } from '../types';
+import {
+  GMP_ATTRIBUTION_IDS,
+  GMP_MAP_ID,
+  HAS_GOOGLE_MAPS_API_KEY,
+  isGoogleMapsQuotaError,
+  triggerGoogleMapsQuotaExceeded,
+} from '../utils/googleMapsConfig';
 import {
   buildCurvedRoutePoints,
   getDriverMapPosition,
@@ -13,6 +30,7 @@ import {
   interpolateRoutePoint,
   LatLngTuple,
 } from '../utils/narailGeo';
+import { safeTelHref } from '../utils/securityUtils';
 
 interface InteractiveRouteMapProps {
   zone: Zone | undefined;
@@ -28,266 +46,249 @@ interface InteractiveRouteMapProps {
   onlineDrivers?: Driver[];
   selectionMode?: 'pickup' | 'dropoff';
   onSelectPoint?: (pointNameBn: string) => void;
+  onRouteComputed?: (info: { distanceKm: number; etaMin: number }) => void;
   compact?: boolean;
 }
 
-function createLandmarkMarkerElement(
-  label: string,
-  role: 'pickup' | 'dropoff' | 'point'
-): HTMLElement {
-  const wrap = document.createElement('div');
-  wrap.style.display = 'flex';
-  wrap.style.flexDirection = 'column';
-  wrap.style.alignItems = 'center';
-  wrap.style.transform = 'translate(-50%, -50%)';
-  wrap.style.pointerEvents = 'auto';
-
-  const pin = document.createElement('div');
-  pin.style.display = 'flex';
-  pin.style.alignItems = 'center';
-  pin.style.justifyContent = 'center';
-  pin.style.borderRadius = '9999px';
-  pin.style.fontWeight = '800';
-  pin.style.boxShadow = '0 2px 6px rgba(15, 23, 42, 0.28)';
-
-  if (role === 'pickup') {
-    pin.style.width = '24px';
-    pin.style.height = '24px';
-    pin.style.backgroundColor = '#059669';
-    pin.style.border = '2px solid #FFFFFF';
-    pin.style.color = '#FFFFFF';
-    pin.style.fontSize = '11px';
-    pin.textContent = 'P';
-  } else if (role === 'dropoff') {
-    pin.style.width = '24px';
-    pin.style.height = '24px';
-    pin.style.backgroundColor = '#E11D48';
-    pin.style.border = '2px solid #FFFFFF';
-    pin.style.color = '#FFFFFF';
-    pin.style.fontSize = '11px';
-    pin.textContent = 'D';
-  } else {
-    pin.style.width = '14px';
-    pin.style.height = '14px';
-    pin.style.backgroundColor = '#FFFFFF';
-    pin.style.border = '2px solid #475569';
-  }
-
-  const tag = document.createElement('span');
-  tag.textContent = label.length > 26 ? `${label.slice(0, 24)}…` : label;
-  tag.style.marginTop = '2px';
-  tag.style.padding = '1px 5px';
-  tag.style.borderRadius = '6px';
-  tag.style.fontSize = '10px';
-  tag.style.lineHeight = '1.2';
-  tag.style.fontWeight = role === 'point' ? '600' : '700';
-  tag.style.whiteSpace = 'nowrap';
-  tag.style.boxShadow = '0 1px 3px rgba(15, 23, 42, 0.14)';
-
-  if (role === 'pickup') {
-    tag.style.backgroundColor = '#ECFDF5';
-    tag.style.color = '#065F46';
-    tag.style.border = '1px solid #A7F3D0';
-  } else if (role === 'dropoff') {
-    tag.style.backgroundColor = '#FFF1F2';
-    tag.style.color = '#9F1239';
-    tag.style.border = '1px solid #FECDD3';
-  } else {
-    tag.style.backgroundColor = 'rgba(255, 255, 255, 0.92)';
-    tag.style.color = '#334155';
-    tag.style.border = '1px solid #E2E8F0';
-  }
-
-  wrap.appendChild(pin);
-  wrap.appendChild(tag);
-  return wrap;
+interface ComputedRouteStats {
+  distanceKm: number;
+  etaMin: number;
 }
 
-function appendSvgPathNodes(svg: SVGSVGElement, pathMarkup: string) {
-  try {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg">${pathMarkup}</svg>`,
-      'image/svg+xml'
-    );
-    const parsedRoot = doc.documentElement;
-    if (parsedRoot && parsedRoot.nodeName === 'svg') {
-      Array.from(parsedRoot.childNodes).forEach((node) => {
-        svg.appendChild(document.importNode(node, true));
-      });
-    }
-  } catch {
-    // Ignore malformed SVG markup
-  }
+function toLatLngLiteral(pos: LatLngTuple): google.maps.LatLngLiteral {
+  return { lat: pos[0], lng: pos[1] };
 }
 
-function createDriverMarkerElement(driver: Driver): HTMLElement {
+interface DriverMarkerWithRefProps {
+  driver: Driver;
+  position: google.maps.LatLngLiteral;
+  onSelect: (driver: Driver, marker: google.maps.marker.AdvancedMarkerElement) => void;
+}
+
+const DriverMarkerWithRef: React.FC<DriverMarkerWithRefProps> = ({
+  driver,
+  position,
+  onSelect,
+}) => {
+  const [markerRef, marker] = useAdvancedMarkerRef();
   const style = getVehicleMarkerStyle(driver.vehicleType);
   const isAmb = driver.vehicleType === 'এ্যাম্বুলেন্স';
 
-  const badge = document.createElement('div');
-  badge.style.display = 'inline-flex';
-  badge.style.alignItems = 'center';
-  badge.style.gap = '4px';
-  badge.style.padding = '3px 7px';
-  badge.style.borderRadius = '9999px';
-  badge.style.backgroundColor = style.bgHex;
-  badge.style.border = `1.5px solid ${style.borderHex}`;
-  badge.style.color = style.textHex;
-  badge.style.boxShadow = isAmb
-    ? '0 0 0 3px rgba(225, 29, 72, 0.2), 0 3px 8px rgba(15, 23, 42, 0.25)'
-    : '0 2px 6px rgba(15, 23, 42, 0.22)';
-  badge.style.transform = 'translate(-50%, -50%)';
-  badge.style.whiteSpace = 'nowrap';
-  badge.style.cursor = 'pointer';
+  return (
+    <AdvancedMarker
+      ref={markerRef}
+      position={position}
+      anchorPoint={AdvancedMarkerAnchorPoint.CENTER}
+      zIndex={isAmb ? 450 : 300}
+      title={`${driver.name} (${driver.vehicleType})`}
+      onClick={() => {
+        if (marker) {
+          onSelect(driver, marker);
+        }
+      }}
+    >
+      <div
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full whitespace-nowrap cursor-pointer select-none"
+        style={{
+          backgroundColor: style.bgHex,
+          border: `1.5px solid ${style.borderHex}`,
+          color: style.textHex,
+          boxShadow: isAmb
+            ? '0 0 0 3px rgba(225, 29, 72, 0.2), 0 3px 8px rgba(15, 23, 42, 0.25)'
+            : '0 2px 6px rgba(15, 23, 42, 0.22)',
+        }}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="12"
+          height="12"
+          aria-hidden="true"
+          dangerouslySetInnerHTML={{ __html: style.svgPath }}
+        />
+        <span className="text-[10px] font-bold leading-none">{style.shortLabelBn}</span>
+      </div>
+    </AdvancedMarker>
+  );
+};
 
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', '13');
-  svg.setAttribute('height', '13');
-  appendSvgPathNodes(svg, style.svgPath);
-
-  const text = document.createElement('span');
-  text.textContent = style.shortLabelBn;
-  text.style.fontSize = '10px';
-  text.style.fontWeight = '700';
-  text.style.lineHeight = '1';
-
-  badge.appendChild(svg);
-  badge.appendChild(text);
-  return badge;
+interface GoogleRouteControllerProps {
+  p1LatLng: LatLngTuple | null;
+  p2LatLng: LatLngTuple | null;
+  hasDistinctRoute: boolean;
+  rideStatus?: RideStatus;
+  boundsPoints: LatLngTuple[];
+  zoneCenter: LatLngTuple;
+  fitTrigger: number;
+  userFocusPos: { lat: number; lng: number; seq: number } | null;
+  onRouteResolved: (stats: ComputedRouteStats | null) => void;
 }
 
-function createDriverPopupNode(driver: Driver): HTMLElement {
-  const style = getVehicleMarkerStyle(driver.vehicleType);
-  const box = document.createElement('div');
-  box.style.minWidth = '155px';
-  box.style.fontFamily = 'inherit';
+const GoogleRouteController: React.FC<GoogleRouteControllerProps> = ({
+  p1LatLng,
+  p2LatLng,
+  hasDistinctRoute,
+  rideStatus,
+  boundsPoints,
+  zoneCenter,
+  fitTrigger,
+  userFocusPos,
+  onRouteResolved,
+}) => {
+  const map = useMap();
+  const routesLib = useMapsLibrary('routes');
+  const polylinesRef = useRef<google.maps.Polyline[]>([]);
+  const [fallbackCurve, setFallbackCurve] = useState<google.maps.LatLngLiteral[]>([]);
+  const onRouteResolvedRef = useRef(onRouteResolved);
+  onRouteResolvedRef.current = onRouteResolved;
 
-  const header = document.createElement('div');
-  header.style.display = 'flex';
-  header.style.alignItems = 'center';
-  header.style.justifyContent = 'space-between';
-  header.style.gap = '6px';
-  header.style.marginBottom = '4px';
+  const fitMapToActiveView = useCallback(
+    (routeViewport?: google.maps.LatLngBounds | null) => {
+      if (!map) return;
+      if (routeViewport) {
+        map.fitBounds(routeViewport, 42);
+        return;
+      }
+      if (hasDistinctRoute && p1LatLng && p2LatLng) {
+        const bounds = new google.maps.LatLngBounds();
+        bounds.extend(toLatLngLiteral(p1LatLng));
+        bounds.extend(toLatLngLiteral(p2LatLng));
+        map.fitBounds(bounds, 46);
+        return;
+      }
+      if (boundsPoints.length > 0) {
+        const bounds = new google.maps.LatLngBounds();
+        boundsPoints.forEach((pt) => bounds.extend(toLatLngLiteral(pt)));
+        map.fitBounds(bounds, 36);
+        return;
+      }
+      map.setCenter(toLatLngLiteral(zoneCenter));
+      map.setZoom(14);
+    },
+    [map, hasDistinctRoute, p1LatLng, p2LatLng, boundsPoints, zoneCenter]
+  );
 
-  const typeBadge = document.createElement('span');
-  typeBadge.textContent = driver.vehicleType;
-  typeBadge.style.fontSize = '10px';
-  typeBadge.style.fontWeight = '700';
-  typeBadge.style.padding = '2px 6px';
-  typeBadge.style.borderRadius = '6px';
-  typeBadge.style.backgroundColor = style.bgHex;
-  typeBadge.style.color = style.textHex;
+  // Compute road route using modern Routes API SDK wrapper (Route.computeRoutes)
+  useEffect(() => {
+    polylinesRef.current.forEach((poly) => poly.setMap(null));
+    polylinesRef.current = [];
 
-  const statusDot = document.createElement('span');
-  statusDot.textContent = 'অনলাইন';
-  statusDot.style.fontSize = '10px';
-  statusDot.style.fontWeight = '700';
-  statusDot.style.color = '#059669';
+    if (!map) return;
 
-  header.appendChild(typeBadge);
-  header.appendChild(statusDot);
+    if (!hasDistinctRoute || !p1LatLng || !p2LatLng) {
+      setFallbackCurve([]);
+      onRouteResolvedRef.current(null);
+      fitMapToActiveView();
+      return;
+    }
 
-  const nameEl = document.createElement('div');
-  nameEl.textContent = driver.name;
-  nameEl.style.fontSize = '12px';
-  nameEl.style.fontWeight = '700';
-  nameEl.style.color = '#0F172A';
+    if (!routesLib) {
+      setFallbackCurve(buildCurvedRoutePoints(p1LatLng, p2LatLng, 18).map(toLatLngLiteral));
+      fitMapToActiveView();
+      return;
+    }
 
-  const plateEl = document.createElement('div');
-  plateEl.textContent = driver.vehicleNumber;
-  plateEl.style.fontSize = '11px';
-  plateEl.style.color = '#475569';
-  plateEl.style.marginBottom = '6px';
+    let cancelled = false;
+    setFallbackCurve([]);
 
-  box.appendChild(header);
-  box.appendChild(nameEl);
-  box.appendChild(plateEl);
+    const request: google.maps.routes.ComputeRoutesRequest = {
+      origin: toLatLngLiteral(p1LatLng),
+      destination: toLatLngLiteral(p2LatLng),
+      travelMode: 'DRIVING',
+      fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
+      internalUsageAttributionIds: GMP_ATTRIBUTION_IDS,
+    };
 
-  const safeTel = driver.phone.replace(/[^0-9+]/g, '');
-  if (safeTel) {
-    const callLink = document.createElement('a');
-    callLink.href = `tel:${safeTel}`;
-    callLink.textContent = `কল করুন: ${driver.phone}`;
-    callLink.style.display = 'inline-block';
-    callLink.style.padding = '4px 9px';
-    callLink.style.borderRadius = '8px';
-    callLink.style.backgroundColor =
-      driver.vehicleType === 'এ্যাম্বুলেন্স' ? '#E11D48' : '#059669';
-    callLink.style.color = '#FFFFFF';
-    callLink.style.fontSize = '11px';
-    callLink.style.fontWeight = '700';
-    callLink.style.textDecoration = 'none';
-    box.appendChild(callLink);
-  }
+    routesLib.Route.computeRoutes(request)
+      .then(({ routes }) => {
+        if (cancelled) return;
+        const primaryRoute = routes?.[0];
+        if (!primaryRoute) {
+          setFallbackCurve(buildCurvedRoutePoints(p1LatLng, p2LatLng, 18).map(toLatLngLiteral));
+          onRouteResolvedRef.current(null);
+          fitMapToActiveView();
+          return;
+        }
 
-  return box;
-}
+        const created = primaryRoute.createPolylines();
+        created.forEach((poly) => {
+          poly.setOptions({
+            strokeColor: '#059669',
+            strokeOpacity: rideStatus === 'searching' ? 0.78 : 0.95,
+            strokeWeight: 5,
+          });
+          poly.setMap(map);
+        });
+        polylinesRef.current = created;
 
-function createActiveTripVehicleElement(vehicleType: VehicleType): HTMLElement {
-  const style = getVehicleMarkerStyle(vehicleType);
-  const wrap = document.createElement('div');
-  wrap.style.display = 'inline-flex';
-  wrap.style.alignItems = 'center';
-  wrap.style.gap = '4px';
-  wrap.style.padding = '4px 8px';
-  wrap.style.borderRadius = '9999px';
-  wrap.style.backgroundColor = '#0F172A';
-  wrap.style.border = '2px solid #FFFFFF';
-  wrap.style.color = '#34D399';
-  wrap.style.boxShadow = '0 4px 12px rgba(15, 23, 42, 0.35)';
-  wrap.style.transform = 'translate(-50%, -50%)';
-  wrap.style.whiteSpace = 'nowrap';
+        if (primaryRoute.viewport) {
+          map.fitBounds(primaryRoute.viewport, 42);
+        } else {
+          fitMapToActiveView();
+        }
 
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', '14');
-  svg.setAttribute('height', '14');
-  appendSvgPathNodes(svg, style.svgPath);
+        const distKm =
+          typeof primaryRoute.distanceMeters === 'number' &&
+          Number.isFinite(primaryRoute.distanceMeters) &&
+          primaryRoute.distanceMeters > 0
+            ? Math.max(1.0, Number((primaryRoute.distanceMeters / 1000).toFixed(1)))
+            : null;
+        const etaMin =
+          typeof primaryRoute.durationMillis === 'number' &&
+          Number.isFinite(primaryRoute.durationMillis) &&
+          primaryRoute.durationMillis > 0
+            ? Math.max(3, Math.round(primaryRoute.durationMillis / 60000))
+            : null;
 
-  const text = document.createElement('span');
-  text.textContent = style.shortLabelBn;
-  text.style.fontSize = '10px';
-  text.style.fontWeight = '800';
-  text.style.color = '#FFFFFF';
+        if (distKm !== null) {
+          onRouteResolvedRef.current({
+            distanceKm: distKm,
+            etaMin: etaMin ?? Math.max(4, Math.round(distKm * 3.2)),
+          });
+        } else {
+          onRouteResolvedRef.current(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (isGoogleMapsQuotaError(err)) {
+          triggerGoogleMapsQuotaExceeded();
+        }
+        setFallbackCurve(buildCurvedRoutePoints(p1LatLng, p2LatLng, 18).map(toLatLngLiteral));
+        onRouteResolvedRef.current(null);
+        fitMapToActiveView();
+      });
 
-  wrap.appendChild(svg);
-  wrap.appendChild(text);
-  return wrap;
-}
+    return () => {
+      cancelled = true;
+      polylinesRef.current.forEach((poly) => poly.setMap(null));
+      polylinesRef.current = [];
+    };
+  }, [map, routesLib, p1LatLng, p2LatLng, hasDistinctRoute, rideStatus, fitMapToActiveView]);
 
-function createUserGpsElement(): HTMLElement {
-  const container = document.createElement('div');
-  container.style.position = 'relative';
-  container.style.width = '24px';
-  container.style.height = '24px';
-  container.style.transform = 'translate(-50%, -50%)';
-  container.style.display = 'flex';
-  container.style.alignItems = 'center';
-  container.style.justifyContent = 'center';
+  // Refit map when user clicks fit button
+  useEffect(() => {
+    if (fitTrigger === 0) return;
+    fitMapToActiveView();
+  }, [fitTrigger, fitMapToActiveView]);
 
-  const pulse = document.createElement('div');
-  pulse.className = 'goti-gps-pulse';
-  pulse.style.position = 'absolute';
-  pulse.style.width = '18px';
-  pulse.style.height = '18px';
-  pulse.style.borderRadius = '9999px';
-  pulse.style.backgroundColor = 'rgba(37, 99, 235, 0.35)';
+  // Pan to user GPS when requested
+  useEffect(() => {
+    if (!map || !userFocusPos) return;
+    map.panTo({ lat: userFocusPos.lat, lng: userFocusPos.lng });
+    map.setZoom(15);
+  }, [map, userFocusPos]);
 
-  const dot = document.createElement('div');
-  dot.style.position = 'relative';
-  dot.style.width = '13px';
-  dot.style.height = '13px';
-  dot.style.borderRadius = '9999px';
-  dot.style.backgroundColor = '#2563EB';
-  dot.style.border = '2.5px solid #FFFFFF';
-  dot.style.boxShadow = '0 2px 6px rgba(37, 99, 235, 0.5)';
+  if (fallbackCurve.length < 2) return null;
 
-  container.appendChild(pulse);
-  container.appendChild(dot);
-  return container;
-}
+  return (
+    <FallbackPolyline
+      path={fallbackCurve}
+      strokeColor="#059669"
+      strokeOpacity={0.85}
+      strokeWeight={4}
+    />
+  );
+};
 
 export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
   zone,
@@ -303,22 +304,24 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
   onlineDrivers = [],
   selectionMode,
   onSelectPoint,
+  onRouteComputed,
   compact = false,
 }) => {
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const routeLayerRef = useRef<L.LayerGroup | null>(null);
-  const driversLayerRef = useRef<L.LayerGroup | null>(null);
-  const gpsLayerRef = useRef<L.LayerGroup | null>(null);
-  const onSelectPointRef = useRef(onSelectPoint);
-
-  onSelectPointRef.current = onSelectPoint;
-
+  const apiStatus = useApiLoadingStatus();
   const [userGps, setUserGps] = useState<{ lat: number; lng: number; accuracy: number } | null>(
     null
   );
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'active' | 'denied'>('idle');
   const [gpsNotice, setGpsNotice] = useState<string>('');
+  const [mapType, setMapType] = useState<'roadmap' | 'satellite'>('roadmap');
+  const [fitTrigger, setFitTrigger] = useState(0);
+  const [userFocusPos, setUserFocusPos] = useState<{ lat: number; lng: number; seq: number } | null>(
+    null
+  );
+  const [computedStats, setComputedStats] = useState<ComputedRouteStats | null>(null);
+  const [selectedDriver, setSelectedDriver] = useState<Driver | null>(null);
+  const [selectedDriverMarker, setSelectedDriverMarker] =
+    useState<google.maps.marker.AdvancedMarkerElement | null>(null);
 
   const points = useMemo(() => zone?.points || [], [zone]);
 
@@ -402,58 +405,31 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         Math.abs(p1LatLng[1] - p2LatLng[1]) > 0.0001)
   );
 
-  // Sync displayed distance with geodesic Haversine distance when points exist
   const effectiveDistanceKm = useMemo(() => {
+    if (computedStats && computedStats.distanceKm > 0) return computedStats.distanceKm;
     if (distanceKm > 0) return distanceKm;
     if (hasDistinctRoute && p1LatLng && p2LatLng) {
       return haversineDistanceKm(p1LatLng, p2LatLng);
     }
     return 0;
-  }, [distanceKm, hasDistinctRoute, p1LatLng, p2LatLng]);
+  }, [computedStats, distanceKm, hasDistinctRoute, p1LatLng, p2LatLng]);
 
   const etaMin =
-    effectiveDistanceKm > 0 ? Math.max(4, Math.round(effectiveDistanceKm * 3.2)) : 0;
+    computedStats && computedStats.etaMin > 0
+      ? computedStats.etaMin
+      : effectiveDistanceKm > 0
+        ? Math.max(4, Math.round(effectiveDistanceKm * 3.2))
+        : 0;
 
-  // Initialize Leaflet map once
-  useEffect(() => {
-    const container = mapContainerRef.current;
-    if (!container || mapInstanceRef.current) return;
-
-    const map = L.map(container, {
-      center: zoneCenter,
-      zoom: 14,
-      zoomControl: false,
-      attributionControl: false,
-    });
-
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-    }).addTo(map);
-
-    L.control
-      .attribution({ prefix: false, position: 'bottomleft' })
-      .addAttribution('© OpenStreetMap')
-      .addTo(map);
-
-    routeLayerRef.current = L.layerGroup().addTo(map);
-    driversLayerRef.current = L.layerGroup().addTo(map);
-    gpsLayerRef.current = L.layerGroup().addTo(map);
-    mapInstanceRef.current = map;
-
-    const resizeTimer = setTimeout(() => {
-      map.invalidateSize();
-    }, 150);
-
-    return () => {
-      clearTimeout(resizeTimer);
-      map.remove();
-      mapInstanceRef.current = null;
-      routeLayerRef.current = null;
-      driversLayerRef.current = null;
-      gpsLayerRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const handleRouteResolved = useCallback(
+    (stats: ComputedRouteStats | null) => {
+      setComputedStats(stats);
+      if (stats && onRouteComputed) {
+        onRouteComputed(stats);
+      }
+    },
+    [onRouteComputed]
+  );
 
   // Watch user live GPS location
   useEffect(() => {
@@ -491,160 +467,31 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
     };
   }, []);
 
-  // Render live user GPS marker
-  useEffect(() => {
-    const layer = gpsLayerRef.current;
-    if (!layer) return;
-    layer.clearLayers();
-
-    if (!userGps) return;
-    const pos: LatLngTuple = [userGps.lat, userGps.lng];
-
-    L.circle(pos, {
-      radius: Math.min(Math.max(userGps.accuracy, 25), 250),
-      color: '#2563EB',
-      weight: 1,
-      opacity: 0.35,
-      fillColor: '#3B82F6',
-      fillOpacity: 0.12,
-    }).addTo(layer);
-
-    const gpsPopup = document.createElement('div');
-    gpsPopup.textContent = 'আপনার লাইভ GPS লোকেশন';
-    gpsPopup.style.fontSize = '11px';
-    gpsPopup.style.fontWeight = '700';
-    gpsPopup.style.color = '#1E3A8A';
-
-    L.marker(pos, {
-      icon: L.divIcon({
-        className: 'goti-leaflet-icon',
-        html: createUserGpsElement(),
-        iconSize: [24, 24],
-        iconAnchor: [0, 0],
-      }),
-      zIndexOffset: 600,
-    })
-      .bindPopup(gpsPopup)
-      .addTo(layer);
-  }, [userGps]);
-
-  // Render nearby online riders' markers
-  useEffect(() => {
-    const layer = driversLayerRef.current;
-    if (!layer) return;
-    layer.clearLayers();
-
-    const anchor = p1LatLng || zoneCenter;
-    onlineDrivers.forEach((driver, index) => {
-      const pos = getDriverMapPosition(driver, index, anchor);
-      const marker = L.marker(pos, {
-        icon: L.divIcon({
-          className: 'goti-leaflet-icon',
-          html: createDriverMarkerElement(driver),
-          iconSize: [0, 0],
-          iconAnchor: [0, 0],
-        }),
-        zIndexOffset: driver.vehicleType === 'এ্যাম্বুলেন্স' ? 450 : 300,
-      });
-      marker.bindPopup(createDriverPopupNode(driver));
-      marker.addTo(layer);
-    });
-  }, [onlineDrivers, p1LatLng, zoneCenter]);
-
-  // Render union landmarks, pickup/dropoff pins (GPS / OSM / Admin / Union), curved route polyline, and moving trip vehicle
-  useEffect(() => {
-    const map = mapInstanceRef.current;
-    const layer = routeLayerRef.current;
-    if (!map || !layer) return;
-
-    layer.clearLayers();
-    const boundsPoints: LatLngTuple[] = [];
-
-    if (hasDistinctRoute && p1LatLng && p2LatLng) {
-      const curvePts = buildCurvedRoutePoints(p1LatLng, p2LatLng, 18);
-
-      L.polyline(curvePts, {
-        color: '#064E3B',
-        weight: 6,
-        opacity: 0.3,
-        lineCap: 'round',
-      }).addTo(layer);
-
-      L.polyline(curvePts, {
-        color: '#059669',
-        weight: 4,
-        opacity: 0.95,
-        dashArray: rideStatus === 'searching' ? '8 6' : undefined,
-        lineCap: 'round',
-      }).addTo(layer);
-    }
-
-    let renderedPickupMarker = false;
-    let renderedDropoffMarker = false;
-
-    // Landmark pins for all points in the active union
-    points.forEach((pt) => {
+  const landmarkMarkers = useMemo(() => {
+    return points.map((pt) => {
       const latLng = getPointLatLng(zone, pt);
-      boundsPoints.push(latLng);
       const isPickup = !pickupCoords && pt.nameBn === pickup;
       const isDropoff = !dropoffCoords && pt.nameBn === dropoff;
-      if (isPickup) renderedPickupMarker = true;
-      if (isDropoff) renderedDropoffMarker = true;
-
       const role: 'pickup' | 'dropoff' | 'point' = isPickup
         ? 'pickup'
         : isDropoff
           ? 'dropoff'
           : 'point';
-
-      const marker = L.marker(latLng, {
-        icon: L.divIcon({
-          className: 'goti-leaflet-icon',
-          html: createLandmarkMarkerElement(pt.nameBn, role),
-          iconSize: [0, 0],
-          iconAnchor: [0, 0],
-        }),
-        zIndexOffset: isPickup || isDropoff ? 500 : 200,
-      });
-
-      marker.on('click', () => {
-        if (onSelectPointRef.current) {
-          onSelectPointRef.current(pt.nameBn);
-        }
-      });
-
-      marker.addTo(layer);
+      return { pt, latLng, role, isPickup, isDropoff };
     });
+  }, [points, zone, pickup, dropoff, pickupCoords, dropoffCoords]);
 
-    // Render Pickup pin if it came from GPS / OSM / Admin Custom Location / cross-union
-    if (p1LatLng && pickup && !renderedPickupMarker) {
-      boundsPoints.push(p1LatLng);
-      L.marker(p1LatLng, {
-        icon: L.divIcon({
-          className: 'goti-leaflet-icon',
-          html: createLandmarkMarkerElement(pickup, 'pickup'),
-          iconSize: [0, 0],
-          iconAnchor: [0, 0],
-        }),
-        zIndexOffset: 540,
-      }).addTo(layer);
-    }
+  const hasPickupLandmark = landmarkMarkers.some((m) => m.isPickup);
+  const hasDropoffLandmark = landmarkMarkers.some((m) => m.isDropoff);
 
-    // Render Dropoff pin if it came from GPS / OSM / Admin Custom Location / cross-union
-    if (p2LatLng && dropoff && !renderedDropoffMarker) {
-      boundsPoints.push(p2LatLng);
-      L.marker(p2LatLng, {
-        icon: L.divIcon({
-          className: 'goti-leaflet-icon',
-          html: createLandmarkMarkerElement(dropoff, 'dropoff'),
-          iconSize: [0, 0],
-          iconAnchor: [0, 0],
-        }),
-        zIndexOffset: 540,
-      }).addTo(layer);
-    }
+  const boundsPoints = useMemo(() => {
+    const pts: LatLngTuple[] = landmarkMarkers.map((m) => m.latLng);
+    if (p1LatLng && pickup && !hasPickupLandmark) pts.push(p1LatLng);
+    if (p2LatLng && dropoff && !hasDropoffLandmark) pts.push(p2LatLng);
+    return pts;
+  }, [landmarkMarkers, p1LatLng, p2LatLng, pickup, dropoff, hasPickupLandmark, hasDropoffLandmark]);
 
-    // Live trip vehicle position along route
+  const activeTripVehiclePos = useMemo<LatLngTuple | null>(() => {
     const progressT =
       rideStatus === 'accepted'
         ? 0.16
@@ -656,56 +503,19 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
               ? 1
               : null;
 
-    if (progressT !== null && hasDistinctRoute && p1LatLng && p2LatLng) {
-      const livePos = interpolateRoutePoint(p1LatLng, p2LatLng, progressT);
-      L.marker(livePos, {
-        icon: L.divIcon({
-          className: 'goti-leaflet-icon',
-          html: createActiveTripVehicleElement(vehicleType),
-          iconSize: [0, 0],
-          iconAnchor: [0, 0],
-        }),
-        zIndexOffset: 700,
-      }).addTo(layer);
+    if (progressT === null || !hasDistinctRoute || !p1LatLng || !p2LatLng) {
+      return null;
     }
-
-    // Fit map view cleanly around active route or union landmarks
-    if (hasDistinctRoute && p1LatLng && p2LatLng) {
-      map.fitBounds(L.latLngBounds([p1LatLng, p2LatLng]), {
-        padding: [42, 42],
-        maxZoom: 15,
-        animate: true,
-      });
-    } else if (boundsPoints.length > 0) {
-      map.fitBounds(L.latLngBounds(boundsPoints), {
-        padding: [34, 34],
-        maxZoom: 14,
-        animate: true,
-      });
-    } else {
-      map.setView(zoneCenter, 14);
-    }
-  }, [
-    zone,
-    points,
-    pickup,
-    dropoff,
-    pickupCoords,
-    dropoffCoords,
-    p1LatLng,
-    p2LatLng,
-    hasDistinctRoute,
-    rideStatus,
-    vehicleType,
-    zoneCenter,
-  ]);
+    return interpolateRoutePoint(p1LatLng, p2LatLng, progressT);
+  }, [rideStatus, hasDistinctRoute, p1LatLng, p2LatLng]);
 
   function handleLocateUser() {
-    const map = mapInstanceRef.current;
-    if (!map) return;
-
     if (userGps) {
-      map.setView([userGps.lat, userGps.lng], 15, { animate: true });
+      setUserFocusPos((prev) => ({
+        lat: userGps.lat,
+        lng: userGps.lng,
+        seq: (prev?.seq || 0) + 1,
+      }));
       setGpsNotice('');
       return;
     }
@@ -725,7 +535,11 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         setUserGps(next);
         setGpsStatus('active');
         setGpsNotice('');
-        map.setView([next.lat, next.lng], 15, { animate: true });
+        setUserFocusPos((prev) => ({
+          lat: next.lat,
+          lng: next.lng,
+          seq: (prev?.seq || 0) + 1,
+        }));
       },
       () => {
         setGpsStatus('denied');
@@ -736,18 +550,14 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
   }
 
   function handleFitRoute() {
-    const map = mapInstanceRef.current;
-    if (!map) return;
-    if (hasDistinctRoute && p1LatLng && p2LatLng) {
-      map.fitBounds(L.latLngBounds([p1LatLng, p2LatLng]), {
-        padding: [42, 42],
-        maxZoom: 15,
-        animate: true,
-      });
-    } else {
-      map.setView(zoneCenter, 14, { animate: true });
-    }
+    setFitTrigger((c) => c + 1);
   }
+
+  const activeStyle = getVehicleMarkerStyle(vehicleType);
+  const mapsUnavailable =
+    !HAS_GOOGLE_MAPS_API_KEY ||
+    apiStatus === APILoadingStatus.FAILED ||
+    apiStatus === APILoadingStatus.AUTH_FAILURE;
 
   return (
     <div
@@ -760,7 +570,7 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         <div className="inline-flex items-center gap-1.5 rounded-lg bg-white/95 backdrop-blur-sm border border-slate-200/90 px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-xs">
           <Navigation className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
           <span className="truncate max-w-[160px]">
-            {zone ? `${zone.nameBn} (${zone.upazila || 'নড়াইল'})` : 'নড়াইল ম্যাপ'}
+            {zone ? `${zone.nameBn} (${zone.upazila || 'নড়াইল'})` : 'নড়াইল Google Maps'}
           </span>
         </div>
 
@@ -778,36 +588,254 @@ export const InteractiveRouteMap: React.FC<InteractiveRouteMapProps> = ({
         </div>
       </div>
 
-      {/* Real Interactive Leaflet + OpenStreetMap Canvas */}
-      <div ref={mapContainerRef} className="w-full h-full" />
+      {/* Google Maps Platform Canvas */}
+      {mapsUnavailable ? (
+        <div className="w-full h-full flex flex-col items-center justify-center p-5 text-center bg-slate-100 text-slate-600 space-y-1.5">
+          <Navigation className="w-6 h-6 text-emerald-700" />
+          <div className="text-xs font-bold text-slate-800">
+            {HAS_GOOGLE_MAPS_API_KEY
+              ? 'Google Maps লোড করা যায়নি। নেটওয়ার্ক বা কোটা পরীক্ষা করুন।'
+              : 'Google Maps সক্রিয় করতে VITE_GOOGLE_MAPS_API_KEY সেট করুন।'}
+          </div>
+          {effectiveDistanceKm > 0 && (
+            <div className="text-[11px] font-mono-nums text-emerald-700 font-semibold">
+              {pickup} → {dropoff} ({effectiveDistanceKm.toFixed(1)} কিমি)
+            </div>
+          )}
+        </div>
+      ) : (
+        <GoogleMap
+          mapId={GMP_MAP_ID}
+          defaultCenter={toLatLngLiteral(zoneCenter)}
+          defaultZoom={14}
+          mapTypeId={mapType}
+          gestureHandling="greedy"
+          disableDefaultUI
+          clickableIcons={false}
+          internalUsageAttributionIds={GMP_ATTRIBUTION_IDS}
+          style={{ width: '100%', height: '100%' }}
+        >
+          <GoogleRouteController
+            p1LatLng={p1LatLng}
+            p2LatLng={p2LatLng}
+            hasDistinctRoute={hasDistinctRoute}
+            rideStatus={rideStatus}
+            boundsPoints={boundsPoints}
+            zoneCenter={zoneCenter}
+            fitTrigger={fitTrigger}
+            userFocusPos={userFocusPos}
+            onRouteResolved={handleRouteResolved}
+          />
 
-      {/* Map Controls: Locate GPS & Refit Route */}
-      <div
-        className={`absolute right-2.5 z-[400] flex flex-col gap-1.5 ${
-          onSelectPoint && selectionMode ? 'bottom-11' : 'bottom-2.5'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={handleLocateUser}
-          title="আমার লাইভ GPS লোকেশন"
-          className={`w-8 h-8 rounded-lg border shadow-xs flex items-center justify-center transition-colors cursor-pointer ${
-            gpsStatus === 'active'
-              ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
-              : 'bg-white/95 text-slate-700 border-slate-200 hover:bg-slate-50'
+          {/* Union Landmark Markers */}
+          {landmarkMarkers.map(({ pt, latLng, role }) => {
+            const label = pt.nameBn.length > 26 ? `${pt.nameBn.slice(0, 24)}…` : pt.nameBn;
+            return (
+              <AdvancedMarker
+                key={`${zone?.id || 'z'}:${pt.id}`}
+                position={toLatLngLiteral(latLng)}
+                anchorPoint={AdvancedMarkerAnchorPoint.CENTER}
+                zIndex={role === 'point' ? 200 : 500}
+                title={pt.nameBn}
+                onClick={() => onSelectPoint?.(pt.nameBn)}
+              >
+                <div className="flex flex-col items-center cursor-pointer select-none">
+                  {role === 'pickup' ? (
+                    <div className="w-6 h-6 rounded-full bg-emerald-600 border-2 border-white text-white text-[11px] font-extrabold flex items-center justify-center shadow-md">
+                      P
+                    </div>
+                  ) : role === 'dropoff' ? (
+                    <div className="w-6 h-6 rounded-full bg-rose-600 border-2 border-white text-white text-[11px] font-extrabold flex items-center justify-center shadow-md">
+                      D
+                    </div>
+                  ) : (
+                    <div className="w-3.5 h-3.5 rounded-full bg-white border-2 border-slate-600 shadow-xs" />
+                  )}
+                  <span
+                    className={`mt-0.5 px-1.5 py-0.5 rounded-md text-[10px] leading-tight whitespace-nowrap shadow-xs border ${
+                      role === 'pickup'
+                        ? 'bg-emerald-50 text-emerald-900 border-emerald-200 font-bold'
+                        : role === 'dropoff'
+                          ? 'bg-rose-50 text-rose-900 border-rose-200 font-bold'
+                          : 'bg-white/95 text-slate-700 border-slate-200 font-semibold'
+                    }`}
+                  >
+                    {label}
+                  </span>
+                </div>
+              </AdvancedMarker>
+            );
+          })}
+
+          {/* Pickup Pin when from GPS / Google Places / Admin Stand / Cross-Union */}
+          {p1LatLng && pickup && !hasPickupLandmark && (
+            <AdvancedMarker
+              position={toLatLngLiteral(p1LatLng)}
+              anchorPoint={AdvancedMarkerAnchorPoint.CENTER}
+              zIndex={540}
+              title={pickup}
+            >
+              <div className="flex flex-col items-center select-none">
+                <div className="w-6 h-6 rounded-full bg-emerald-600 border-2 border-white text-white text-[11px] font-extrabold flex items-center justify-center shadow-md">
+                  P
+                </div>
+                <span className="mt-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-tight whitespace-nowrap bg-emerald-50 text-emerald-900 border border-emerald-200 shadow-xs">
+                  {pickup.length > 26 ? `${pickup.slice(0, 24)}…` : pickup}
+                </span>
+              </div>
+            </AdvancedMarker>
+          )}
+
+          {/* Dropoff Pin when from GPS / Google Places / Admin Stand / Cross-Union */}
+          {p2LatLng && dropoff && !hasDropoffLandmark && (
+            <AdvancedMarker
+              position={toLatLngLiteral(p2LatLng)}
+              anchorPoint={AdvancedMarkerAnchorPoint.CENTER}
+              zIndex={540}
+              title={dropoff}
+            >
+              <div className="flex flex-col items-center select-none">
+                <div className="w-6 h-6 rounded-full bg-rose-600 border-2 border-white text-white text-[11px] font-extrabold flex items-center justify-center shadow-md">
+                  D
+                </div>
+                <span className="mt-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-tight whitespace-nowrap bg-rose-50 text-rose-900 border border-rose-200 shadow-xs">
+                  {dropoff.length > 26 ? `${dropoff.slice(0, 24)}…` : dropoff}
+                </span>
+              </div>
+            </AdvancedMarker>
+          )}
+
+          {/* Live User GPS Marker */}
+          {userGps && (
+            <AdvancedMarker
+              position={{ lat: userGps.lat, lng: userGps.lng }}
+              anchorPoint={AdvancedMarkerAnchorPoint.CENTER}
+              zIndex={600}
+              title="আপনার লাইভ GPS লোকেশন"
+            >
+              <div className="relative w-6 h-6 flex items-center justify-center">
+                <div className="goti-gps-pulse absolute w-5 h-5 rounded-full bg-blue-500/35" />
+                <div className="relative w-3.5 h-3.5 rounded-full bg-blue-600 border-2 border-white shadow-md" />
+              </div>
+            </AdvancedMarker>
+          )}
+
+          {/* Nearby Online Drivers */}
+          {onlineDrivers.map((driver, index) => {
+            const anchor = p1LatLng || zoneCenter;
+            const pos = getDriverMapPosition(driver, index, anchor);
+            return (
+              <DriverMarkerWithRef
+                key={driver.id}
+                driver={driver}
+                position={toLatLngLiteral(pos)}
+                onSelect={(drv, markerEl) => {
+                  setSelectedDriver(drv);
+                  setSelectedDriverMarker(markerEl);
+                }}
+              />
+            );
+          })}
+
+          {selectedDriver && selectedDriverMarker && (
+            <InfoWindow
+              anchor={selectedDriverMarker}
+              onCloseClick={() => {
+                setSelectedDriver(null);
+                setSelectedDriverMarker(null);
+              }}
+            >
+              <div className="min-w-[150px] space-y-1 text-slate-900">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                    {selectedDriver.vehicleType}
+                  </span>
+                  <span className="text-[10px] font-bold text-emerald-700">অনলাইন</span>
+                </div>
+                <div className="text-xs font-bold">{selectedDriver.name}</div>
+                <div className="text-[11px] text-slate-600">{selectedDriver.vehicleNumber}</div>
+                {selectedDriver.phone && (
+                  <a
+                    href={safeTelHref(selectedDriver.phone)}
+                    className={`inline-block mt-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-white ${
+                      selectedDriver.vehicleType === 'এ্যাম্বুলেন্স'
+                        ? 'bg-rose-600'
+                        : 'bg-emerald-600'
+                    }`}
+                  >
+                    কল করুন: {selectedDriver.phone}
+                  </a>
+                )}
+              </div>
+            </InfoWindow>
+          )}
+
+          {/* Active Trip Moving Vehicle Pin */}
+          {activeTripVehiclePos && (
+            <AdvancedMarker
+              position={toLatLngLiteral(activeTripVehiclePos)}
+              anchorPoint={AdvancedMarkerAnchorPoint.CENTER}
+              zIndex={700}
+              title={`চলমান ${vehicleType}`}
+            >
+              <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 border-2 border-white text-emerald-400 shadow-lg whitespace-nowrap">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  aria-hidden="true"
+                  dangerouslySetInnerHTML={{ __html: activeStyle.svgPath }}
+                />
+                <span className="text-[10px] font-extrabold text-white">
+                  {activeStyle.shortLabelBn}
+                </span>
+              </div>
+            </AdvancedMarker>
+          )}
+        </GoogleMap>
+      )}
+
+      {/* Map Controls: Map Type Toggle, Locate GPS & Refit Route */}
+      {!mapsUnavailable && (
+        <div
+          className={`absolute right-2.5 z-[400] flex flex-col gap-1.5 ${
+            onSelectPoint && selectionMode ? 'bottom-11' : 'bottom-2.5'
           }`}
         >
-          <Crosshair className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={handleFitRoute}
-          title="রুট দেখুন"
-          className="w-8 h-8 rounded-lg bg-white/95 hover:bg-slate-50 text-slate-700 border border-slate-200 shadow-xs flex items-center justify-center transition-colors cursor-pointer"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setMapType((prev) => (prev === 'roadmap' ? 'satellite' : 'roadmap'))}
+            title={mapType === 'roadmap' ? 'স্যাটেলাইট ভিউ' : 'রোড ম্যাপ ভিউ'}
+            className={`w-8 h-8 rounded-lg border shadow-xs flex items-center justify-center transition-colors cursor-pointer ${
+              mapType === 'satellite'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white/95 text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleLocateUser}
+            title="আমার লাইভ GPS লোকেশন"
+            className={`w-8 h-8 rounded-lg border shadow-xs flex items-center justify-center transition-colors cursor-pointer ${
+              gpsStatus === 'active'
+                ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                : 'bg-white/95 text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Crosshair className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleFitRoute}
+            title="রুট দেখুন"
+            className="w-8 h-8 rounded-lg bg-white/95 hover:bg-slate-50 text-slate-700 border border-slate-200 shadow-xs flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Optional GPS Notice */}
       {gpsNotice && (

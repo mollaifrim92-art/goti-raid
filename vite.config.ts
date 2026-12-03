@@ -4,6 +4,11 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig, Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {
+  buildAdminOfficeZipBuffer,
+  buildCompleteArchiveZipBuffer,
+  buildUserRiderZipBuffer,
+} from './scripts/zipBuilder.ts';
 
 type AppBuildTarget = 'all' | 'user' | 'admin';
 
@@ -144,10 +149,14 @@ export default defineConfig(() => {
           skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
           globIgnores: [
+            '**/downloads/**',
+            '**/*.zip',
             '**/assets/aistudio/1_248630a9.png',
             '**/assets/aistudio/1_534475ec.png',
             '**/assets/aistudio/1_602eca4e.png',
             '**/assets/aistudio/1_c47bf3a2.png',
+            '**/assets/aistudio/2_9a456c4a.png',
+            '**/assets/aistudio/3_f60ea602.png',
             '**/assets/aistudio/WhatsApp*',
           ],
           navigateFallback: '/index.html',
@@ -192,7 +201,7 @@ export default defineConfig(() => {
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
-        closeBundle(error?: Error): void {
+        async closeBundle(error?: Error): Promise<void> {
           if (error) {
             return;
           }
@@ -206,6 +215,8 @@ export default defineConfig(() => {
             '1_534475ec.png',
             '1_602eca4e.png',
             '1_c47bf3a2.png',
+            '2_9a456c4a.png',
+            '3_f60ea602.png',
             'WhatsApp_Image_2026-11-30_at_12.27.31_PM_e6ea9722.jpeg',
           ];
           for (const fname of unusedChatScreenshots) {
@@ -241,6 +252,18 @@ export default defineConfig(() => {
             fs.mkdirSync(dirAdmin, {recursive: true});
             fs.copyFileSync(builtAdminHtml, path.resolve(dirAdmin, 'index.html'));
           }
+
+          // Emit static source ZIP bundles for Netlify / static hosting admin panel downloads
+          const downloadsDir = path.resolve(distDir, 'downloads');
+          fs.mkdirSync(downloadsDir, {recursive: true});
+          const [userZip, adminZip, completeZip] = await Promise.all([
+            buildUserRiderZipBuffer(),
+            buildAdminOfficeZipBuffer(),
+            buildCompleteArchiveZipBuffer(),
+          ]);
+          fs.writeFileSync(path.resolve(downloadsDir, 'user-rider.zip'), userZip.buffer);
+          fs.writeFileSync(path.resolve(downloadsDir, 'admin-office.zip'), adminZip.buffer);
+          fs.writeFileSync(path.resolve(downloadsDir, 'complete-archive.zip'), completeZip.buffer);
         },
       },
     ],

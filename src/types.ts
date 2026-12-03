@@ -29,6 +29,7 @@ export interface StaffAccount {
   phone?: string;
   role: StaffRole;
   status: StaffStatus;
+  allowDownloads?: boolean;
   createdBy?: string;
   createdAt: number;
   updatedAt: number;

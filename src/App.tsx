@@ -1,4 +1,5 @@
-import { Suspense, lazy, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
 import { Car, Smartphone, User } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
@@ -12,13 +13,25 @@ import { SplashScreen } from './components/SplashScreen';
 import gotiRideSplashImg from './assets/images/goti_ride_splash_1795889094872.jpg';
 import { useGotiRideStore } from './services/dataService';
 import { PortalRole } from './types';
+import {
+  GMP_QUOTA_EVENT,
+  GOOGLE_MAPS_API_KEY,
+  HAS_GOOGLE_MAPS_API_KEY,
+} from './utils/googleMapsConfig';
 
 function GotiRideApp() {
   const [portal, setPortal] = useState<PortalRole>('passenger');
   const [showSplash, setShowSplash] = useState(true);
   const [loggedInPassengerId, setLoggedInPassengerId] = useState<string | null>(null);
   const [loggedInDriverId, setLoggedInDriverId] = useState<string | null>(null);
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const store = useGotiRideStore();
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener(GMP_QUOTA_EVENT, onQuotaExceeded);
+    return () => window.removeEventListener(GMP_QUOTA_EVENT, onQuotaExceeded);
+  }, []);
 
   const activeRidesCount = store.rides.filter((r) =>
     ['searching', 'accepted', 'arrived', 'on_trip'].includes(r.status)
@@ -36,6 +49,22 @@ function GotiRideApp() {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-100 text-slate-900">
+      {mapsQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       {/* Top Portal Switcher Bar (Passenger & Rider Only) */}
       <header className="sticky top-0 z-40 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-4">
         {/* Zone 1: Single-line Brand (click to replay splash screen) */}
@@ -267,7 +296,18 @@ function GotiRideApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <GotiRideApp />
+      {HAS_GOOGLE_MAPS_API_KEY ? (
+        <APIProvider
+          apiKey={GOOGLE_MAPS_API_KEY}
+          libraries={['marker', 'places', 'routes']}
+          language="bn"
+          region="BD"
+        >
+          <GotiRideApp />
+        </APIProvider>
+      ) : (
+        <GotiRideApp />
+      )}
     </ErrorBoundary>
   );
 }

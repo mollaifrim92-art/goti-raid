@@ -495,20 +495,51 @@ function appendAllDataSnapshotsToZip(zip: JSZip, input: BundleZipInput, dateStam
   return count;
 }
 
-function triggerZipDownload(blob: Blob, filename: string): string {
+export function triggerZipDownload(blob: Blob, filename: string): string {
   const url = URL.createObjectURL(blob);
   try {
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
     a.rel = 'noopener';
+    a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
-    document.body.removeChild(a);
+    setTimeout(() => {
+      if (a.parentNode) {
+        a.parentNode.removeChild(a);
+      }
+    }, 1500);
   } catch {
     // Fallback link remains accessible via returned blob URL
   }
   return url;
+}
+
+export async function fetchAndDownloadStaticZip(
+  urlPath: string,
+  filename: string,
+  onProgress?: (percent: number, stage: string) => void
+): Promise<{ fileCount: number; filename: string; downloadUrl: string }> {
+  onProgress?.(25, 'সার্ভার থেকে প্রস্তুত ZIP ফাইল ডাউনলোড হচ্ছে...');
+  const res = await fetch(urlPath, { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`ZIP ডাউনলোড ব্যর্থ হয়েছে (HTTP ${res.status})।`);
+  }
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) {
+    throw new Error('ZIP ফাইলের পরিবর্তে HTML পেজ ফিরে এসেছে।');
+  }
+  onProgress?.(70, 'ZIP ফাইল যাচাই ও সংরক্ষণ হচ্ছে...');
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    throw new Error('ডাউনলোড করা ফাইলটি বৈধ ZIP আর্কাইভ নয়।');
+  }
+  const blob = new Blob([buf], { type: 'application/zip' });
+  onProgress?.(100, 'ডাউনলোড শুরু হয়েছে!');
+  const downloadUrl = triggerZipDownload(blob, filename);
+  return { fileCount: 1, filename, downloadUrl };
 }
 
 /**
@@ -525,9 +556,7 @@ export async function generateAndDownloadUserRiderZip(
   let fileCount = 0;
 
   if (!SOURCE_FILE_LOADERS['/src/App.tsx']) {
-    throw new Error(
-      'এই অ্যাডমিন প্যানেলটি আলাদা Admin-only বিল্ড থেকে চলছে, তাই এখানে যাত্রী ও রাইডার অ্যাপের সোর্স ফাইল নেই। যাত্রী ও রাইডার ZIP মূল প্রজেক্ট বা কম্বাইন্ড আর্কাইভ থেকে ডাউনলোড করুন।'
-    );
+    return fetchAndDownloadStaticZip('/downloads/user-rider.zip', filename, onProgress);
   }
 
   onProgress?.(10, 'যাত্রী ও রাইডার অ্যাপের সোর্স ফাইল সংগ্রহ করা হচ্ছে...');
@@ -665,6 +694,9 @@ export async function generateAndDownloadAdminStandaloneZip(
       fileCount++;
     }
   );
+  if (fileCount === 0) {
+    throw new Error('অ্যাডমিন সোর্স ফাইল লোড করা যায়নি।');
+  }
 
   // Standalone Office Admin Entry & universal static hosting configs
   const adminHtml = buildAdminStandaloneHtml();
@@ -739,6 +771,10 @@ export async function generateAndDownloadAllFilesZip(
   const zip = new JSZip();
   const dateStamp = new Date().toISOString().slice(0, 10);
   const filename = `goti-ride-complete-archive-${dateStamp}.zip`;
+
+  if (!SOURCE_FILE_LOADERS['/src/App.tsx']) {
+    return fetchAndDownloadStaticZip('/downloads/complete-archive.zip', filename, onProgress);
+  }
 
   let fileCount = 0;
   onProgress?.(10, 'অ্যাপ্লিকেশন সোর্স ফাইল সংগ্রহ করা হচ্ছে...');

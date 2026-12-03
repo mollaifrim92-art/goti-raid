@@ -37,6 +37,7 @@ import {
   VehicleType,
 } from '../types';
 import { fetchOsrmRoadDistanceKm } from '../utils/geocodingUtils';
+import { HAS_GOOGLE_MAPS_API_KEY } from '../utils/googleMapsConfig';
 import { getPointLatLng, haversineDistanceKm, LatLngTuple } from '../utils/narailGeo';
 import { AccountSettingsView } from './AccountSettingsView';
 import { AuthScreen } from './AuthScreen';
@@ -354,10 +355,13 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
     return calculateZoneDistanceKm(currentZone, pickup, dropoff, activeZones);
   }, [resolvedP1Coord, resolvedP2Coord, currentZone, pickup, dropoff, activeZones]);
 
+  const [googleRoadKm, setGoogleRoadKm] = useState<number | null>(null);
   const [osrmRoadKm, setOsrmRoadKm] = useState<number | null>(null);
 
   useEffect(() => {
+    setGoogleRoadKm(null);
     if (
+      HAS_GOOGLE_MAPS_API_KEY ||
       !resolvedP1Coord ||
       !resolvedP2Coord ||
       !pickup.trim() ||
@@ -382,13 +386,15 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
     };
   }, [resolvedP1Coord, resolvedP2Coord, pickup, dropoff]);
 
-  const distanceKm = osrmRoadKm ?? instantDistanceKm;
+  const distanceKm = googleRoadKm ?? osrmRoadKm ?? instantDistanceKm;
   const distanceMethodLabelBn =
-    osrmRoadKm !== null
-      ? 'সড়ক দূরত্ব'
-      : resolvedP1Coord && resolvedP2Coord
-        ? 'GPS আনুমানিক'
-        : 'আনুমানিক রুট';
+    googleRoadKm !== null
+      ? 'Google Maps রুট'
+      : osrmRoadKm !== null
+        ? 'সড়ক দূরত্ব'
+        : resolvedP1Coord && resolvedP2Coord
+          ? 'GPS আনুমানিক'
+          : 'আনুমানিক রুট';
 
   const pricingOptions = useMemo<FarePricingOptions>(
     () => ({
@@ -853,6 +859,7 @@ export const PassengerPortal: React.FC<PassengerPortalProps> = ({
               onlineDrivers={onlineApprovedDrivers}
               selectionMode={mapSelectMode}
               onSelectPoint={handleMapPointSelect}
+              onRouteComputed={(info) => setGoogleRoadKm(info.distanceKm)}
             />
 
             {/* Service Zone Selector (39 Unions across 3 Upazilas) */}
